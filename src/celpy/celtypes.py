@@ -458,6 +458,22 @@ class BoolType(int):
     def __ne__(self, other: object) -> bool:
         return not self == other
 
+    @type_matched
+    def __lt__(self, other: Any) -> bool:
+        return super().__lt__(other)
+
+    @type_matched
+    def __le__(self, other: Any) -> bool:
+        return super().__le__(other)
+
+    @type_matched
+    def __gt__(self, other: Any) -> bool:
+        return super().__gt__(other)
+
+    @type_matched
+    def __ge__(self, other: Any) -> bool:
+        return super().__ge__(other)
+
     def __hash__(self) -> int:
         return super().__hash__()
 
@@ -567,6 +583,22 @@ class DoubleType(float):
     @type_matched
     def __ne__(self, other: object) -> bool:
         return super().__ne__(other)
+
+    @type_matched
+    def __lt__(self, other: Any) -> bool:
+        return super().__lt__(other)
+
+    @type_matched
+    def __le__(self, other: Any) -> bool:
+        return super().__le__(other)
+
+    @type_matched
+    def __gt__(self, other: Any) -> bool:
+        return super().__gt__(other)
+
+    @type_matched
+    def __ge__(self, other: Any) -> bool:
+        return super().__ge__(other)
 
     def __hash__(self) -> int:
         return super().__hash__()
@@ -871,6 +903,22 @@ class UintType(int):
     @type_matched
     def __ne__(self, other: object) -> bool:
         return super().__ne__(other)
+
+    @type_matched
+    def __lt__(self, other: Any) -> bool:
+        return super().__lt__(other)
+
+    @type_matched
+    def __le__(self, other: Any) -> bool:
+        return super().__le__(other)
+
+    @type_matched
+    def __gt__(self, other: Any) -> bool:
+        return super().__gt__(other)
+
+    @type_matched
+    def __ge__(self, other: Any) -> bool:
+        return super().__ge__(other)
 
     def __hash__(self) -> int:
         return super().__hash__()

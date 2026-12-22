@@ -19,6 +19,7 @@ Test all the celtype methods.
 import datetime
 import itertools
 import math
+import operator
 from unittest.mock import sentinel
 
 import pytest
@@ -335,10 +336,14 @@ def test_heterogeneous_numeric_comparison_negative_zero():
 
 def test_heterogeneous_numeric_comparison_rejects_non_numeric_types():
     """BoolType subclasses int, but is a distinct CEL type: it has no order with a number."""
-    with pytest.raises(TypeError):
-        IntType(1) < BoolType(True)
-    with pytest.raises(TypeError):
-        IntType(1) < StringType("1")
+    for number in (IntType(1), UintType(1), DoubleType(1.0)):
+        for other in (BoolType(True), StringType("1"), None):
+            for compare in (operator.lt, operator.le, operator.gt, operator.ge):
+                with pytest.raises(TypeError):
+                    compare(number, other)
+                with pytest.raises(TypeError):
+                    compare(other, number)
+    assert BoolType(False) < BoolType(True)
 
 
 VALUES_OF_EACH_TYPE = [
