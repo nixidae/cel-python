@@ -454,7 +454,17 @@ def test_tree_dump(parser):
 
 @mark.parametrize(
     "source",
-    ["a.?b", "a.?b.c", "a[?0]", "[1, ?a, b]", "{?a: b, c: d}", "T{?a: b, c: d}"],
+    [
+        "a.?b",
+        "a.?b.c",
+        "a[?0]",
+        "[1, ?a, b]",
+        "{?a: b, c: d}",
+        "T{?a: b, c: d}",
+        "a.`b-c`.d",
+        "a.?`b-c`",
+        "T{?`a-b`: c, `d-e`: f}",
+    ],
 )
 def test_dump_optional(parser, source):
     assert tree_dump(parser.parse(source)) == source

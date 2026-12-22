@@ -89,8 +89,8 @@ unary_neg      : "-"
 // The forms with "?" are the optional syntax: member.?name, member[?index], [?item], {?key: value}, Type{?field: value}
 // See https://github.com/google/cel-spec/wiki/proposal-246
 member         : member_dot | member_opt_dot | member_dot_arg | member_index | member_opt_index | member_object | primary
-member_dot     : member "." IDENT
-member_opt_dot : member "." "?" IDENT
+member_dot     : member "." _selector
+member_opt_dot : member "." "?" _selector
 member_dot_arg : member "." IDENT "(" [exprlist] ")"
 member_index   : member "[" expr "]"
 member_opt_index : member "[" "?" expr "]"
@@ -122,8 +122,11 @@ _list_item     : expr | opt_expr
 opt_expr       : "?" expr
 
 fieldinits     : _field ":" expr ("," _field ":" expr)*
-_field         : IDENT | opt_field
-opt_field      : "?" IDENT
+_field         : _selector | opt_field
+opt_field      : "?" _selector
+
+// The name of a field may be quoted: a.`content-type`
+_selector      : IDENT | QUOTED_IDENT
 
 mapinits       : _list_item ":" expr ("," _list_item ":" expr)*
 
@@ -174,6 +177,8 @@ BOOL_LIT       : "true" | "false"
 NULL_LIT       : "null"
 
 IDENT          : /[_a-zA-Z][_a-zA-Z0-9]*/
+
+QUOTED_IDENT   : "`" /[_a-zA-Z0-9.\/ -]+/ "`"
 
 RESERVED.0       : "as" | "break" | "const" | "continue" | "else"
                | "for" | "function" | "if" | "import" | "let"

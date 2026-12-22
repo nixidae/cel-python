@@ -2414,3 +2414,25 @@ optional_error_params = [
 def test_optional_error(evaluate_cel, source):
     with pytest.raises(CELEvalError):
         evaluate_cel(source)
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("{'a-b': 1}.`a-b`", 1),
+        ("{'a.b/c d': 1}.`a.b/c d`", 1),
+        ("{'in': {'b': 1}}.`in`.b", 1),
+        ("{'a-b': 1}.?`a-b`", one),
+        ("has({'a-b': 1}.`a-b`)", True),
+        ("has({'a-b': 1}.`b-a`)", False),
+    ],
+)
+def test_quoted_field(evaluate_cel, source, expected):
+    assert evaluate_cel(source) == expected
+
+
+@pytest.mark.parametrize("source", ["`a`", "{'a': 1}.`a$`", "{'': 1}.``", "[1].`map`(x, x)"])
+def test_quoted_field_syntax_error(evaluate_cel, source):
+    """Only the name of a field may have quotes."""
+    with pytest.raises(celpy.CELParseError):
+        evaluate_cel(source)
