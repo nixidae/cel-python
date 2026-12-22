@@ -72,6 +72,7 @@ from behave import *
 import celpy.celtypes
 import celpy.evaluation
 from celpy import CELEvalError, Environment
+from celpy.ext import strings
 from celpy.celparser import CELParseError
 from celpy.celtypes import *
 
@@ -378,7 +379,7 @@ def cel(context):
         runner_class=context.data['runner'])
     try:
         ast = env.compile(context.data['expr'])
-        prgm = env.program(ast)
+        prgm = env.program(ast, functions=strings.functions)
     except CELParseError as ex:
         context.data['exc_info'] = sys.exc_info()
         context.data['error'] = ex.args[0]
