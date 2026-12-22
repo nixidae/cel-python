@@ -2020,7 +2020,8 @@ def test_primary_broken():
 
 
 def test_primary_dot_ident_arg(monkeypatch):
-    ident_value = Mock(return_value=sentinel.value)
+    function = Mock(return_value=sentinel.value)
+    ident_value = Mock(return_value=function)
     monkeypatch.setattr(Evaluator, "ident_value", ident_value)
 
     tree = lark.Tree(
@@ -2030,7 +2031,12 @@ def test_primary_dot_ident_arg(monkeypatch):
                 data="dot_ident_arg",
                 children=[
                     lark.Token("IDENT", "name"),
-                    lark.Tree(data="exprlist", children=[]),
+                    lark.Tree(
+                        data="exprlist",
+                        children=[
+                            lark.Tree("literal", [lark.Token("INT_LIT", "42")]),
+                        ],
+                    ),
                 ],
             )
         ],
@@ -2039,6 +2045,7 @@ def test_primary_dot_ident_arg(monkeypatch):
     evaluator_0 = Evaluator(tree, activation=Mock())
     assert evaluator_0.primary(tree) == sentinel.value
     assert ident_value.mock_calls == [call("name", root_scope=True)]
+    assert function.mock_calls == [call(celtypes.IntType(42))]
 
 
 def test_primary_dot_ident(monkeypatch):

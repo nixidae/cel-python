@@ -1511,7 +1511,10 @@ class Evaluator(lark.visitors.Interpreter[Result]):
         return result_value
 
     def function_eval(
-        self, name_token: lark.Token, exprlist: Iterable[Result] | None = None
+        self,
+        name_token: lark.Token,
+        exprlist: Iterable[Result] | None = None,
+        function: CELFunction | None = None,
     ) -> Result:
         """
         Function evaluation.
@@ -1519,12 +1522,14 @@ class Evaluator(lark.visitors.Interpreter[Result]):
         - Object creation and type conversions.
         - Other functions like ``size()`` or ``type()``
         - Extension functions
+
+        The name is the one of the function, unless the caller has resolved it.
         """
-        function: CELFunction
         try:
             # TODO: Transitive Lookup of function in all parent activation contexts.
             # function = self.functions[name_token.value]  # Refactor ``self.functions`` into an Activation
-            function = self.activation.resolve_function(name_token.value)
+            if function is None:
+                function = self.activation.resolve_function(name_token.value)
         except KeyError as ex:
             err = (
                 f"undeclared reference to '{name_token}' "
@@ -2580,19 +2585,20 @@ class Evaluator(lark.visitors.Interpreter[Result]):
             # "." IDENT ["(" [exprlist] ")"]
             # Leading "." means the name is resolved in the root scope **only**.
             # No searching through alternative packages.
-            # len(child) == 1 -- "." IDENT
-            # len(child) == 2 -- "." IDENT "(" exprlist ")" -- TODO: Implement dot_ident_arg.
             values = self.visit_children(child)
             name_token = cast(lark.Token, values[0])
-            # Should not be a Function, should only be a Result
-            # TODO: implement dot_ident_arg using ``function_eval()``, which should match this code.
             try:
                 result_value = cast(
                     Result, self.ident_value(name_token.value, root_scope=True)
                 )
             except KeyError as ex:
-                result_value = CELEvalError(
-                    ex.args[0], ex.__class__, ex.args, tree=tree
+                return CELEvalError(ex.args[0], ex.__class__, ex.args, tree=tree)
+            if child.data == "dot_ident_arg":
+                # A function, or a type that makes a message.
+                return self.function_eval(
+                    name_token,
+                    cast(Iterable[Result], values[1] if len(values) == 2 else []),
+                    function=cast(CELFunction, result_value),
                 )
             return result_value
 
