@@ -1381,16 +1381,27 @@ def qualified_name(tree: lark.Tree) -> str | None:
         tree = cast(lark.Tree, tree.children[0])
 
 
-def bind_variable(tree: lark.Tree) -> str:
-    """The name a macro binds: its first argument (or two), which must be a simple identifier."""
-    name = qualified_name(tree)
-    if name is None or "." in name:
-        raise CELSyntaxError(
-            "argument must be a simple name",
-            line=tree.meta.line,
-            column=tree.meta.column,
-        )
-    return name
+def bind_variables(trees: Sequence[lark.Tree]) -> str:
+    """
+    The names a macro binds, joined by ``", "``.
+
+    These are its first argument, or its first two. Each must be a simple identifier.
+    """
+    names = [qualified_name(tree) for tree in trees]
+    for tree, name in zip(trees, names):
+        if name is None or "." in name:
+            raise CELSyntaxError(
+                "argument must be a simple name",
+                line=tree.meta.line,
+                column=tree.meta.column,
+            )
+        if names.count(name) > 1:
+            raise CELSyntaxError(
+                f"duplicate variable name: {name}",
+                line=tree.meta.line,
+                column=tree.meta.column,
+            )
+    return ", ".join(cast(list[str], names))
 
 
 def trace(
@@ -2239,17 +2250,16 @@ class Evaluator(lark.visitors.Interpreter[Result]):
         )
         macro = member_macros.get((method_name_token.value, len(macro_arguments)))
         if macro is not None:
-            variables = [
-                bind_variable(cast(lark.Tree, argument))
-                for argument in macro_arguments[: macro.variables]
-            ]
+            variables = bind_variables(
+                cast(list[lark.Tree], macro_arguments[: macro.variables])
+            )
             expressions = [
                 self.macro_expression(cast(lark.Tree, argument))
                 for argument in macro_arguments[macro.variables :]
             ]
             return macro.function(
                 self.activation,
-                *variables,
+                variables,
                 *expressions,
                 self.macro_expression(member_tree),
             )
@@ -2729,47 +2739,159 @@ def macro_test(
     )
 
 
+def macro_items(
+    activation: Activation, names: str, cel_gen: MacroExpression
+) -> list[tuple[Result, dict[str, Result]]] | CELEvalError:
+    """
+    Each key of a macro's range, with the macro's variables bound for it.
+
+    One name is the element of a list, or the key of a map.
+    Two names, ``"i, v"``, are the index and the element of a list, or the key and the value of a map.
+    See https://pkg.go.dev/github.com/google/cel-go/ext#TwoVarComprehensions
+    """
+    first, _, second = names.partition(", ")
+    if not second:
+        source = macro_range(activation, cel_gen)
+        if isinstance(source, CELEvalError):
+            return source
+        return [
+            (celpy.celtypes.IntType(index), {first: item})
+            for index, item in enumerate(source)
+        ]
+    value = result(activation, cel_gen)
+    keys = macro_range(activation, lambda activation: value)
+    if isinstance(keys, CELEvalError):
+        return keys
+    if isinstance(value, dict):
+        return [(key, {first: key, second: value[key]}) for key in keys]
+    return [
+        (
+            celpy.celtypes.IntType(index),
+            {first: celpy.celtypes.IntType(index), second: item},
+        )
+        for index, item in enumerate(keys)
+    ]
+
+
+def macro_transform(
+    activation: Activation,
+    bind_variables: str,
+    cel_test: MacroExpression | None,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> list[tuple[Result, Result]] | CELEvalError:
+    """The key, and the value of expr, for each item that passes test. This is most of the macros."""
+    items = macro_items(activation, bind_variables, cel_gen)
+    if isinstance(items, CELEvalError):
+        return items
+    r: list[tuple[Result, Result]] = []
+    for key, variables in items:
+        if cel_test is not None:
+            keep = macro_test(activation, cel_test, **variables)
+            if isinstance(keep, CELEvalError):
+                return keep
+            if not keep:
+                continue
+        value = macro_eval(activation, cel_expr, **variables)
+        if isinstance(value, CELEvalError):
+            return value
+        r.append((key, value))
+    return r
+
+
 def macro_map(
     activation: Activation,
-    bind_variable: str,
+    bind_variables: str,
     cel_expr: MacroExpression,
     cel_gen: MacroExpression,
 ) -> Result:
-    """The results of a source.map(v, expr) macro: a list of values."""
-    source = macro_range(activation, cel_gen)
-    if isinstance(source, CELEvalError):
-        return source
-    r: list[Result] = []
-    for item in source:
-        value = macro_eval(activation, cel_expr, **{bind_variable: item})
-        if isinstance(value, CELEvalError):
-            return value
-        r.append(value)
-    return celpy.celtypes.ListType(cast(list[celpy.celtypes.Value], r))
+    """The results of a source.map(v, expr) or source.transformList(i, v, expr) macro: a list."""
+    return macro_map_filter(activation, bind_variables, None, cel_expr, cel_gen)
 
 
 def macro_map_filter(
     activation: Activation,
-    bind_variable: str,
-    cel_test: MacroExpression,
+    bind_variables: str,
+    cel_test: MacroExpression | None,
     cel_expr: MacroExpression,
     cel_gen: MacroExpression,
 ) -> Result:
-    """The results of a source.map(v, test, expr) macro: expr for each v that passes test."""
-    source = macro_range(activation, cel_gen)
-    if isinstance(source, CELEvalError):
-        return source
-    r: list[Result] = []
-    for item in source:
-        keep = macro_test(activation, cel_test, **{bind_variable: item})
-        if isinstance(keep, CELEvalError):
-            return keep
-        if keep:
-            value = macro_eval(activation, cel_expr, **{bind_variable: item})
-            if isinstance(value, CELEvalError):
-                return value
-            r.append(value)
-    return celpy.celtypes.ListType(cast(list[celpy.celtypes.Value], r))
+    """
+    The results of a source.map(v, test, expr) or source.transformList(i, v, test, expr) macro:
+    expr for each item that passes test.
+    """
+    r = macro_transform(activation, bind_variables, cel_test, cel_expr, cel_gen)
+    if isinstance(r, CELEvalError):
+        return r
+    return celpy.celtypes.ListType([cast(celpy.celtypes.Value, v) for _, v in r])
+
+
+def macro_transform_map(
+    activation: Activation,
+    bind_variables: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """The results of a source.transformMap(k, v, expr) macro: a map with the same keys."""
+    return macro_transform_map_filter(
+        activation, bind_variables, None, cel_expr, cel_gen
+    )
+
+
+def macro_transform_map_filter(
+    activation: Activation,
+    bind_variables: str,
+    cel_test: MacroExpression | None,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """The results of a source.transformMap(k, v, test, expr) macro."""
+    r = macro_transform(activation, bind_variables, cel_test, cel_expr, cel_gen)
+    if isinstance(r, CELEvalError):
+        return r
+    return celpy.celtypes.MapType(cast(list[tuple[Any, Any]], r))
+
+
+def macro_transform_map_entry(
+    activation: Activation,
+    bind_variables: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """The results of a source.transformMapEntry(k, v, expr) macro: the maps of expr, merged."""
+    return macro_transform_map_entry_filter(
+        activation, bind_variables, None, cel_expr, cel_gen
+    )
+
+
+def macro_transform_map_entry_filter(
+    activation: Activation,
+    bind_variables: str,
+    cel_test: MacroExpression | None,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """
+    The results of a source.transformMapEntry(k, v, test, expr) macro.
+
+    Two entries with the same key are an error.
+    """
+    r = macro_transform(activation, bind_variables, cel_test, cel_expr, cel_gen)
+    if isinstance(r, CELEvalError):
+        return r
+    merged = celpy.celtypes.MapType()
+    for _, entry in r:
+        if not isinstance(entry, dict):
+            return CELEvalError(
+                "no such overload", TypeError, (f"{type(entry)} is not a map",)
+            )
+        for key, value in entry.items():
+            if key in merged:
+                return CELEvalError(
+                    f"insert failed: key {key!r} already exists", ValueError, (key,)
+                )
+            merged[key] = value
+    return merged
 
 
 def macro_filter(
@@ -2794,21 +2916,21 @@ def macro_filter(
 
 def macro_exists_one(
     activation: Activation,
-    bind_variable: str,
+    bind_variables: str,
     cel_expr: MacroExpression,
     cel_gen: MacroExpression,
 ) -> Result:
     """
-    The results of a source.exists_one(v, expr) macro: is there exactly one?
+    The results of a source.exists_one(v, expr) or source.exists_one(i, v, expr) macro: is there exactly one?
 
     This does not short-circuit, so an error in any test is the result.
     """
-    source = macro_range(activation, cel_gen)
-    if isinstance(source, CELEvalError):
-        return source
+    items = macro_items(activation, bind_variables, cel_gen)
+    if isinstance(items, CELEvalError):
+        return items
     count = 0
-    for item in source:
-        found = macro_test(activation, cel_expr, **{bind_variable: item})
+    for _, variables in items:
+        found = macro_test(activation, cel_expr, **variables)
         if isinstance(found, CELEvalError):
             return found
         count += bool(found)
@@ -2817,21 +2939,21 @@ def macro_exists_one(
 
 def macro_exists(
     activation: Activation,
-    bind_variable: str,
+    bind_variables: str,
     cel_expr: MacroExpression,
     cel_gen: MacroExpression,
 ) -> Result:
     """
-    The results of a source.exists(v, expr) macro: the tests joined by ``||``.
+    The results of a source.exists(v, expr) or source.exists(i, v, expr) macro: the tests joined by ``||``.
 
     One ``true`` is the answer, whatever errors the other tests have.
     """
-    source = macro_range(activation, cel_gen)
-    if isinstance(source, CELEvalError):
-        return source
+    items = macro_items(activation, bind_variables, cel_gen)
+    if isinstance(items, CELEvalError):
+        return items
     error: CELEvalError | None = None
-    for item in source:
-        found = macro_test(activation, cel_expr, **{bind_variable: item})
+    for _, variables in items:
+        found = macro_test(activation, cel_expr, **variables)
         if isinstance(found, CELEvalError):
             error = error or found
         elif found:
@@ -2841,21 +2963,21 @@ def macro_exists(
 
 def macro_all(
     activation: Activation,
-    bind_variable: str,
+    bind_variables: str,
     cel_expr: MacroExpression,
     cel_gen: MacroExpression,
 ) -> Result:
     """
-    The results of a source.all(v, expr) macro: the tests joined by ``&&``.
+    The results of a source.all(v, expr) or source.all(i, v, expr) macro: the tests joined by ``&&``.
 
     One ``false`` is the answer, whatever errors the other tests have.
     """
-    source = macro_range(activation, cel_gen)
-    if isinstance(source, CELEvalError):
-        return source
+    items = macro_items(activation, bind_variables, cel_gen)
+    if isinstance(items, CELEvalError):
+        return items
     error: CELEvalError | None = None
-    for item in source:
-        found = macro_test(activation, cel_expr, **{bind_variable: item})
+    for _, variables in items:
+        found = macro_test(activation, cel_expr, **variables)
         if isinstance(found, CELEvalError):
             error = error or found
         elif not found:
@@ -2865,8 +2987,7 @@ def macro_all(
 
 def macro_reduce(
     activation: Activation,
-    reduce_variable: str,
-    iter_variable: str,
+    bind_variables: str,
     cel_init: MacroExpression,
     cel_expr: MacroExpression,
     cel_gen: MacroExpression,
@@ -2879,6 +3000,7 @@ def macro_reduce(
     source = macro_range(activation, cel_gen)
     if isinstance(source, CELEvalError):
         return source
+    reduce_variable, iter_variable = bind_variables.split(", ")
     value = result(activation, cel_init)
     for item in source:
         if isinstance(value, CELEvalError):
@@ -2893,7 +3015,7 @@ class Macro(NamedTuple):
     """
     A macro of the form ``member.name(variables..., expressions...)``.
 
-    The function's arguments are the activation, the names of the variables,
+    The function's arguments are the activation, the names of the variables joined by ``", "``,
     a callable for each expression, and a callable for the member.
     """
 
@@ -2910,6 +3032,17 @@ member_macros: dict[tuple[str, int], Macro] = {
     ("all", 2): Macro(macro_all),
     ("exists", 2): Macro(macro_exists),
     ("exists_one", 2): Macro(macro_exists_one),
+    # Two-variable comprehensions
+    ("all", 3): Macro(macro_all, variables=2),
+    ("exists", 3): Macro(macro_exists, variables=2),
+    ("exists_one", 3): Macro(macro_exists_one, variables=2),
+    ("existsOne", 3): Macro(macro_exists_one, variables=2),
+    ("transformList", 3): Macro(macro_map, variables=2),
+    ("transformList", 4): Macro(macro_map_filter, variables=2),
+    ("transformMap", 3): Macro(macro_transform_map, variables=2),
+    ("transformMap", 4): Macro(macro_transform_map_filter, variables=2),
+    ("transformMapEntry", 3): Macro(macro_transform_map_entry, variables=2),
+    ("transformMapEntry", 4): Macro(macro_transform_map_entry_filter, variables=2),
     # Extensions to CEL...
     ("reduce", 4): Macro(macro_reduce, variables=2),
 }
@@ -3400,10 +3533,9 @@ class Phase1Transpiler(lark.visitors.Visitor_Recursive):
                     """)
             )
             n = str(tree.expr_number)
-            variables = [
-                repr(bind_variable(cast(TranspilerTree, argument)))
-                for argument in arguments[: macro.variables]
-            ]
+            variables = bind_variables(
+                cast(Sequence[lark.Tree], arguments[: macro.variables])
+            )
             expressions = [
                 (f"ex_{n}_x{i or ''}", cast(TranspilerTree, argument))
                 for i, argument in enumerate(arguments[macro.variables :])
@@ -3420,7 +3552,7 @@ class Phase1Transpiler(lark.visitors.Visitor_Recursive):
                         for name, argument in expressions
                     ),
                     arguments=lambda tree: ", ".join(
-                        [*variables, *(name for name, _argument in expressions)]
+                        [repr(variables), *(name for name, _argument in expressions)]
                     ),
                 ),
             )

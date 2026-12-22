@@ -330,56 +330,8 @@ zero_based_double = "@wip"
 list_elem_type_exhaustive = "@wip"
 map_key_type_exhaustive = "@wip"
 
-[macros2.all]
-list_elem_all_true = "@wip"
-list_elem_error_exhaustive = "@wip"
-list_elem_error_shortcircuit = "@wip"
-list_elem_none_true = "@wip"
-list_elem_some_true = "@wip"
-list_elem_type_error_exhaustive = "@wip"
-list_elem_type_exhaustive = "@wip"
-list_elem_type_shortcircuit = "@wip"
-list_empty = "@wip"
-map_key = "@wip"
-
 [macros2.exists]
-list_elem_all_true = "@wip"
-list_elem_exists_error = "@wip"
-list_elem_none_true = "@wip"
-list_elem_some_true = "@wip"
 list_elem_type_exhaustive = "@wip"
-list_elem_type_shortcircuit = "@wip"
-list_empty = "@wip"
-map_key = "@wip"
-map_key_type_exhaustive = "@wip"
-map_key_type_shortcircuit = "@wip"
-not_map_key = "@wip"
-
-[macros2.existsOne]
-list_all = "@wip"
-list_empty = "@wip"
-list_many = "@wip"
-list_none = "@wip"
-list_one = "@wip"
-list_one_false = "@wip"
-list_one_true = "@wip"
-map_one = "@wip"
-
-[macros2.transformList]
-empty = "@wip"
-empty_filter = "@wip"
-many = "@wip"
-many_filter = "@wip"
-one = "@wip"
-one_filter = "@wip"
-
-[macros2.transformMap]
-empty = "@wip"
-empty_filter = "@wip"
-many = "@wip"
-many_filter = "@wip"
-one = "@wip"
-one_filter = "@wip"
 
 [math_ext.abs]
 negative_double = "@wip"

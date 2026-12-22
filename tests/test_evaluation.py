@@ -2254,6 +2254,25 @@ macro_params = [
     ("[].min()", CELEvalError),
     ("[1, null].min()", CELEvalError),
     ("missing.map(x, x)", CELEvalError),
+    # Two variables
+    ("[3, 4].all(i, v, v == i + 3)", True),
+    ("{'a': 1}.all(k, v, k == 'a' && v == 1)", True),
+    ("[0, 1].exists(i, v, 1 / v == 1)", True),
+    ("[0, 1].exists(i, v, 1 / v == 2)", CELEvalError),
+    ("[3, 4].exists_one(i, v, v > 3)", True),
+    ("{'a': 1}.existsOne(k, v, v == 1)", True),
+    ("[3, 4].transformList(i, v, i * v) == [0, 4]", True),
+    ("[3, 4].transformList(i, v, i > 0, v) == [4]", True),
+    ("{'a': 1}.transformList(k, v, k) == ['a']", True),
+    ("[3, 4].transformMap(i, v, v * 2) == {0: 6, 1: 8}", True),
+    ("{'a': 1, 'b': 2}.transformMap(k, v, k == 'b', v) == {'b': 2}", True),
+    ("[1, 0].transformMap(i, v, 1 / v)", CELEvalError),
+    ("[1].transformMap(i, v, v, v)", CELEvalError),
+    ("{'a': 'b'}.transformMapEntry(k, v, {v: k}) == {'b': 'a'}", True),
+    ("{'a': 'b', 'c': 'd'}.transformMapEntry(k, v, k == 'a', {v: k}) == {'b': 'a'}", True),
+    ("{'a': 'x', 'b': 'x'}.transformMapEntry(k, v, {v: k})", CELEvalError),
+    ("{'a': 'x'}.transformMapEntry(k, v, 1)", CELEvalError),
+    ("[1].map(i, i.transformList(i, v, v))", CELEvalError),
 ]
 
 
@@ -2293,8 +2312,8 @@ def test_no_overload_issue_201(evaluate_cel, source):
     assert "no such overload" in repr(exc_info.value.args)
 
 
-@pytest.mark.parametrize("source", ["[1].map(x.y, x)", "[1].map(1, 2)"])
+@pytest.mark.parametrize("source", ["[1].map(x.y, x)", "[1].map(1, 2)", "[1].all(i, 1, i)", "[1].all(x, x, x > 0)"])
 def test_macro_bad_variable(evaluate_cel, source):
-    """The first argument names a variable, so it has to be a simple identifier."""
+    """The first arguments name variables, so they have to be distinct simple identifiers."""
     with pytest.raises(CELSyntaxError):
         evaluate_cel(source)
