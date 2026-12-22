@@ -30,7 +30,6 @@ Scenario: map_fields/map_key_mixed_type
     When CEL expression '{true:1,2:2,5u:3}[true]' is evaluated
     Then value is celpy.celtypes.IntType(source=1)
 
-@wip
 Scenario: map_fields/map_key_mixed_numbers_double_key
 
     When CEL expression '{1u: 1.0, 2: 2.0, 3u: 3.0}[3.0]' is evaluated
@@ -214,37 +213,31 @@ Scenario: map_has/has_empty
 
 # quoted_map_fields -- Field accesses using the quote syntax
 
-@wip
 Scenario: quoted_map_fields/field_access_slash
 
     When CEL expression "{'/api/v1': true, '/api/v2': false}.`/api/v1`" is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: quoted_map_fields/field_access_dash
 
     When CEL expression "{'content-type': 'application/json', 'content-length': 145}.`content-type` == 'application/json'" is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: quoted_map_fields/field_access_dot
 
     When CEL expression "{'foo.txt': 32, 'bar.csv': 1024}.`foo.txt`" is evaluated
     Then value is celpy.celtypes.IntType(source=32)
 
-@wip
 Scenario: quoted_map_fields/has_field_slash
 
     When CEL expression "has({'/api/v1': true, '/api/v2': false}.`/api/v3`)" is evaluated
     Then value is celpy.celtypes.BoolType(source=False)
 
-@wip
 Scenario: quoted_map_fields/has_field_dash
 
     When CEL expression "has({'content-type': 'application/json', 'content-length': 145}.`content-type`)" is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: quoted_map_fields/has_field_dot
 
     When CEL expression "has({'foo.txt': 32, 'bar.csv': 1024}.`foo.txt`)" is evaluated

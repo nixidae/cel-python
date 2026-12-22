@@ -72,6 +72,7 @@ from behave import *
 import celpy.celtypes
 import celpy.evaluation
 from celpy import CELEvalError, Environment
+from celpy.ext import strings
 from celpy.celparser import CELParseError
 from celpy.celtypes import *
 
@@ -267,6 +268,12 @@ class TestAllTypes(celpy.celtypes.MessageType):
         keys = set.intersection(set(self.keys()), set(other.keys()))
         return all(self.get(k) == other.get(k) for k in keys)
 
+    def __ne__(self, other: Any) -> bool:
+        """The fields in an expression are complete, so a missing one is a difference."""
+        return not isinstance(other, TestAllTypes) or (
+            self.keys() != other.keys() or not self == other
+        )
+
 
 class NestedTestAllTypes(celpy.celtypes.MessageType):
     """
@@ -378,7 +385,7 @@ def cel(context):
         runner_class=context.data['runner'])
     try:
         ast = env.compile(context.data['expr'])
-        prgm = env.program(ast)
+        prgm = env.program(ast, functions=strings.functions)
     except CELParseError as ex:
         context.data['exc_info'] = sys.exc_info()
         context.data['error'] = ex.args[0]

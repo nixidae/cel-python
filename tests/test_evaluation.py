@@ -30,8 +30,9 @@ visitor method directly.
 
 """
 
-from unittest.mock import Mock, call, sentinel
+from unittest.mock import ANY, Mock, call, sentinel
 import os
+import sys
 
 import lark
 import pytest
@@ -185,11 +186,49 @@ def test_operator_in():
         ]
     )
     assert operator_in(celtypes.IntType(42), container_2)
-    assert isinstance(operator_in(celtypes.IntType(-1), container_2), CELEvalError)
+    assert not operator_in(celtypes.IntType(-1), container_2)
+
+    container_3 = celtypes.MapType({celtypes.IntType(1): celtypes.StringType("one")})
+    assert operator_in(celtypes.DoubleType(1.0), container_3)
+    assert not operator_in(celtypes.BoolType(True), container_3)
+    assert not operator_in(celtypes.ListType(), container_3)
+
+    with pytest.raises(TypeError):
+        operator_in(celtypes.StringType("a"), celtypes.StringType("abc"))
 
     eval_error = CELEvalError()
     assert operator_in(eval_error, container_1) == eval_error
     assert operator_in(celtypes.IntType(42), eval_error) == eval_error
+
+
+def test_operator_getitem():
+    items = celtypes.ListType([celtypes.StringType("a"), celtypes.StringType("b")])
+    for index in (celtypes.IntType(1), celtypes.UintType(1), celtypes.DoubleType(1.0)):
+        assert operator_getitem(items, index) == "b"
+    for index in (celtypes.IntType(-1), celtypes.IntType(2)):
+        with pytest.raises(IndexError):
+            operator_getitem(items, index)
+    for index in (
+        celtypes.DoubleType(0.5),
+        celtypes.BoolType(True),
+        celtypes.StringType("1"),
+    ):
+        with pytest.raises(TypeError):
+            operator_getitem(items, index)
+
+    names = celtypes.MapType({celtypes.IntType(1): celtypes.StringType("one")})
+    for key in (celtypes.IntType(1), celtypes.UintType(1), celtypes.DoubleType(1.0)):
+        assert operator_getitem(names, key) == "one"
+    for key in (celtypes.DoubleType(1.5), celtypes.BoolType(True)):
+        with pytest.raises(KeyError):
+            operator_getitem(names, key)
+
+    with pytest.raises(TypeError):
+        operator_getitem(celtypes.StringType("abc"), celtypes.IntType(0))
+
+    eval_error = CELEvalError()
+    assert operator_getitem(eval_error, celtypes.IntType(0)) == eval_error
+    assert operator_getitem(items, eval_error) == eval_error
 
 
 @pytest.mark.skipif(
@@ -288,7 +327,8 @@ def test_function_size():
     with pytest.raises(TypeError):
         function_size(celtypes.DoubleType("3.14"))
 
-    assert function_size(None) == 0
+    with pytest.raises(TypeError):
+        function_size(None)
 
 
 def test_referent():
@@ -603,13 +643,40 @@ def test_method_eval_3(monkeypatch):
 
 
 def test_macro_has_eval(monkeypatch):
-    visit_children = Mock(return_value=[sentinel.values])
-    monkeypatch.setattr(Evaluator, "visit_children", visit_children)
-    tree = lark.Tree(data="exprlist", children=[], meta=Mock(line=1, column=1))
-    evaluator_0 = Evaluator(tree, activation=Mock())
-    assert evaluator_0.macro_has_eval(sentinel.exprlist) == celpy.celtypes.BoolType(
-        True
+    macro_has = Mock(return_value=sentinel.value)
+    monkeypatch.setattr(celpy.evaluation, "macro_has", macro_has)
+    member = lark.Tree(data="member", children=[])
+    selection = lark.Tree(
+        data="member_dot", children=[member, lark.Token("IDENT", "name")]
     )
+    tree = lark.Tree(data="exprlist", children=[lark.Tree("expr", [selection])])
+    activation = Mock()
+    evaluator_0 = Evaluator(tree, activation=activation)
+    assert evaluator_0.macro_has_eval(tree) == sentinel.value
+    assert macro_has.mock_calls == [call(activation, "name", ANY)]
+
+
+def test_field_selection_syntax_error():
+    tree = lark.Tree(data="exprlist", children=[lark.Tree("ident", ["a"])])
+    with pytest.raises(CELSyntaxError):
+        field_selection(tree)
+
+
+def test_macro_has():
+    a = Activation()
+    names = celtypes.MapType({celtypes.StringType("a"): None})
+    error = CELEvalError("error")
+    assert macro_has(a, "a", lambda activation: names) == celtypes.BoolType(True)
+    assert macro_has(a, "b", lambda activation: names) == celtypes.BoolType(False)
+    assert macro_has(a, "a", lambda activation: error) is error
+    assert isinstance(
+        macro_has(a, "a", lambda activation: names["b"]["a"]), CELEvalError
+    )
+    for value in (None, celtypes.IntType(1), celtypes.ListType()):
+        assert isinstance(macro_has(a, "a", lambda activation: value), CELEvalError)
+    container = NameContainer("a", celtypes.IntType)
+    assert macro_has(a, "a", lambda activation: container) == celtypes.BoolType(True)
+    assert macro_has(a, "b", lambda activation: container) == celtypes.BoolType(False)
 
 
 # Many of the following tests all use :py:meth:`Evaluator.evaluate`.
@@ -1156,7 +1223,7 @@ def test_member(monkeypatch):
     visit_children = Mock(return_value=[celtypes.IntType(42)])
     monkeypatch.setattr(Evaluator, "visit_children", visit_children)
     tree = lark.Tree(data="member", children=[lark.Tree(data="primary", children=[])])
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.member(tree) == celtypes.IntType(42)
 
 
@@ -1186,7 +1253,7 @@ def test_member_dot_good_found(monkeypatch):
             )
         ],
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.member_dot(tree.children[0]) == celtypes.IntType(42)
 
 
@@ -1214,7 +1281,7 @@ def test_member_dot_message_found(monkeypatch):
             )
         ],
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.member_dot(tree.children[0]) == celtypes.IntType(42)
 
 
@@ -1247,7 +1314,7 @@ def test_member_dot_good_notfound(monkeypatch):
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert isinstance(evaluator_0.member_dot(tree.children[0]), CELEvalError)
 
 
@@ -1276,7 +1343,7 @@ def test_member_dot_no_overload(monkeypatch):
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert isinstance(evaluator_0.member_dot(tree.children[0]), CELEvalError)
 
 
@@ -1298,7 +1365,7 @@ def test_member_dot_error(monkeypatch):
             )
         ],
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.member_dot(tree.children[0]) == the_error
 
 
@@ -1332,7 +1399,7 @@ def test_member_dot_package(monkeypatch):
             )
         ],
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.member_dot(tree.children[0]) == celtypes.IntType
 
 
@@ -1368,7 +1435,7 @@ def test_member_dot_missing_package(monkeypatch):
             )
         ],
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.member_dot(tree.children[0]) == CELEvalError(
         "No 'name2' in bindings ['not the expected name']",
         KeyError,
@@ -1440,339 +1507,6 @@ def test_member_dot_arg_method_1(monkeypatch):
         tree, activation=Mock(resolve_function=Mock(return_value=function_contains))
     )
     assert evaluator_0.member_dot_arg(tree.children[0]) == celtypes.BoolType(True)
-
-
-def test_build_macro_eval(monkeypatch):
-    evaluator_0 = Evaluator(None, activation=Mock())
-
-    mock_evaluator_class = Mock(
-        return_value=Mock(
-            # OLD DESIGN
-            set_activation=Mock(
-                return_value=Mock(evaluate=Mock(return_value=sentinel.output))
-            ),
-            evaluate=Mock(return_value=sentinel.output),
-        )
-    )
-    monkeypatch.setattr(celpy.evaluation, "Evaluator", mock_evaluator_class)
-
-    sub_expression = lark.Tree(data="expr", children=[])
-    child = lark.Tree(
-        data="member_dot_arg",
-        children=[
-            lark.Tree(data="primary", children=[]),
-            lark.Token("IDENT", "map"),
-            lark.Tree(
-                data="exprlist",
-                children=[
-                    lark.Tree(data="ident", children=[lark.Token("IDENT", "variable")]),
-                    sub_expression,
-                ],
-            ),
-        ],
-    )
-    subexpr = evaluator_0.build_macro_eval(child)
-
-    # Nested `Evaluator` instance created
-    assert mock_evaluator_class.mock_calls == [
-        call(
-            sub_expression, activation=evaluator_0.activation
-        )  # , functions=evaluator_0.functions)
-    ]
-
-    # When we evaluated the sub-expression created, it uses the nest `Evaluator` instance.
-    assert subexpr(sentinel.input) == sentinel.output
-
-    # The nested evaluator's top-level activation had the input value set.
-    assert mock_evaluator_class.return_value.evaluate.mock_calls == [
-        call({"variable": sentinel.input})
-    ]
-
-
-def test_build_ss_macro_eval(monkeypatch):
-    evaluator_0 = Evaluator(None, activation=Mock())
-
-    mock_evaluator_class = Mock(
-        return_value=Mock(
-            # OLD DESIGN
-            set_activation=Mock(
-                return_value=Mock(
-                    evaluate=Mock(side_effect=[sentinel.output, CELEvalError])
-                )
-            ),
-            evaluate=Mock(side_effect=[sentinel.output, CELEvalError]),
-        )
-    )
-    monkeypatch.setattr(celpy.evaluation, "Evaluator", mock_evaluator_class)
-
-    sub_expression = lark.Tree(data="expr", children=[])
-    child = lark.Tree(
-        data="member_dot_arg",
-        children=[
-            lark.Tree(data="primary", children=[]),
-            lark.Token("IDENT", "map"),
-            lark.Tree(
-                data="exprlist",
-                children=[
-                    lark.Tree(data="ident", children=[lark.Token("IDENT", "variable")]),
-                    sub_expression,
-                ],
-            ),
-        ],
-    )
-    subexpr = evaluator_0.build_ss_macro_eval(child)
-
-    # Nested `Evaluator` instance created
-    assert mock_evaluator_class.mock_calls == [
-        call(
-            sub_expression, activation=evaluator_0.activation
-        )  # , functions=evaluator_0.functions)
-    ]
-
-    # When we evaluated the sub-expression created, it uses the nest `Evaluator` instance.
-    # The first result is expected.
-    assert subexpr(sentinel.input) == sentinel.output
-
-    # When we evaluated the sub-expression created, it uses the nest `Evaluator` instance.
-    # The second result is the exception, transformed into a CELEvalError.
-    assert isinstance(subexpr(sentinel.input), CELEvalError)
-
-    # The nested evaluator's top-level activation had the input value set.
-    assert mock_evaluator_class.return_value.evaluate.mock_calls == [
-        call({"variable": sentinel.input}),
-        call({"variable": sentinel.input}),
-    ]
-
-
-def test_build_reduce_macro_eval(monkeypatch):
-    evaluator_0 = Evaluator(None, activation=Mock())
-
-    mock_evaluator_class = Mock(
-        return_value=Mock(
-            # OLD DESIGN
-            set_activation=Mock(
-                return_value=Mock(evaluate=Mock(return_value=sentinel.output))
-            ),
-            evaluate=Mock(return_value=sentinel.output),
-        )
-    )
-    monkeypatch.setattr(celpy.evaluation, "Evaluator", mock_evaluator_class)
-
-    sub_expression_1 = lark.Tree(data="expr", children=["1"])
-    sub_expression_2 = lark.Tree(data="expr", children=["2"])
-    child = lark.Tree(
-        data="member_dot_arg",
-        children=[
-            lark.Tree(data="primary", children=[]),
-            lark.Token("IDENT", "reduce"),
-            lark.Tree(
-                data="exprlist",
-                children=[
-                    lark.Tree(data="ident", children=[lark.Token("IDENT", "r")]),
-                    lark.Tree(data="ident", children=[lark.Token("IDENT", "i")]),
-                    sub_expression_1,
-                    sub_expression_2,
-                ],
-            ),
-        ],
-    )
-    subexpr, init_value = evaluator_0.build_reduce_macro_eval(child)
-
-    # Nested `Evaluator` instance created
-    assert mock_evaluator_class.mock_calls == [
-        call(
-            sub_expression_2, activation=evaluator_0.activation
-        )  # , functions=evaluator_0.functions)
-    ]
-
-    # init_value is the sub_expression
-    assert init_value == sub_expression_1
-
-    # When we evaluated the sub-expression created, it uses the nest `Evaluator` instance.
-    assert subexpr(sentinel.input1, sentinel.input2) == sentinel.output
-
-    # The nested evaluator's top-level activation had the input value set.
-    assert mock_evaluator_class.return_value.evaluate.mock_calls == [
-        call({"r": sentinel.input1, "i": sentinel.input2})
-    ]
-
-
-def macro_member_tree(macro_name, *args):
-    """Creates 'placeholder.macro_name(*args)' default args are variable, 0."""
-    tree = lark.Tree(
-        data="member",
-        children=[
-            lark.Tree(
-                data="member_dot_arg",
-                children=[
-                    lark.Tree(
-                        # monkeypatch to visit mocks member values
-                        data="primary",
-                        children=[
-                            lark.Tree(
-                                "ident", children=[lark.Token("IDENT", "placeholder")]
-                            )
-                        ],
-                    ),
-                    lark.Token("IDENT", macro_name),
-                    lark.Tree(
-                        data="exprlist",
-                        children=(
-                            # Most macros are variable and expression
-                            # reduce is two variables and two expressions.
-                            [
-                                lark.Tree(
-                                    "ident", children=[lark.Token("IDENT", "variable")]
-                                ),
-                                lark.Tree("expr", children=[lark.Token("INT", "0")]),
-                            ]
-                            if not args
-                            else args
-                        ),
-                        meta=Mock(line=1),
-                    ),
-                ],
-                meta=Mock(line=1),
-            )
-        ],
-        meta=Mock(line=1),
-    )
-    return tree
-
-
-def test_member_dot_arg_map(monkeypatch):
-    """The map macro ["hello", "world"].map(x, x) == ["hello", "world"]"""
-    visit = Mock(
-        return_value=[celtypes.StringType("hello"), celtypes.StringType("world")]
-    )
-    monkeypatch.setattr(Evaluator, "visit", visit)
-    build_macro_eval = Mock(return_value=lambda x: x)
-    monkeypatch.setattr(Evaluator, "build_macro_eval", build_macro_eval)
-
-    tree = macro_member_tree("map")
-
-    evaluator_0 = Evaluator(tree, activation=Mock())
-    assert evaluator_0.member_dot_arg(tree.children[0]) == celtypes.ListType(
-        [
-            celtypes.StringType("hello"),
-            celtypes.StringType("world"),
-        ]
-    )
-
-
-def test_member_dot_arg_filter(monkeypatch):
-    """The filter macro [true, false].filter(x, x) == [true]"""
-    visit = Mock(return_value=[celtypes.BoolType(True), celtypes.BoolType(False)])
-    monkeypatch.setattr(Evaluator, "visit", visit)
-    build_macro_eval = Mock(return_value=lambda x: x)
-    monkeypatch.setattr(Evaluator, "build_macro_eval", build_macro_eval)
-
-    tree = macro_member_tree("filter")
-
-    evaluator_0 = Evaluator(tree, activation=Mock())
-    assert evaluator_0.member_dot_arg(tree.children[0]) == celtypes.ListType(
-        [
-            celtypes.BoolType(True),
-        ]
-    )
-
-
-def test_member_dot_arg_all(monkeypatch):
-    """The filter macro [true, false].all(x, x) == [true]"""
-    visit = Mock(return_value=[celtypes.BoolType(True), celtypes.BoolType(False)])
-    monkeypatch.setattr(Evaluator, "visit", visit)
-    build_ss_macro_eval = Mock(return_value=lambda x: x)
-    monkeypatch.setattr(Evaluator, "build_ss_macro_eval", build_ss_macro_eval)
-
-    tree = macro_member_tree("all")
-
-    evaluator_0 = Evaluator(tree, activation=Mock())
-    assert evaluator_0.member_dot_arg(tree.children[0]) == celtypes.BoolType(False)
-
-
-def test_member_dot_arg_all_issue_41(monkeypatch):
-    """The filter macro CelEvalError().all(x, x) == CelEvalError()"""
-    tree = macro_member_tree("all")
-    the_error = CELEvalError()
-    eval_0 = Evaluator(
-        tree, activation=Mock(resolve_variable=Mock(return_value=the_error))
-    )
-    assert eval_0.member_dot_arg(tree.children[0]) is the_error
-
-
-def test_member_dot_arg_exists(monkeypatch):
-    """The filter macro [true, false].exists(x, x) == [true]"""
-    visit = Mock(return_value=[celtypes.BoolType(True), celtypes.BoolType(False)])
-    monkeypatch.setattr(Evaluator, "visit", visit)
-    build_ss_macro_eval = Mock(return_value=lambda x: x)
-    monkeypatch.setattr(Evaluator, "build_ss_macro_eval", build_ss_macro_eval)
-
-    tree = macro_member_tree("exists")
-
-    evaluator_0 = Evaluator(tree, activation=Mock())
-    assert evaluator_0.member_dot_arg(tree.children[0]) == celtypes.BoolType(True)
-
-
-def test_member_dot_arg_exists_one(monkeypatch):
-    """The filter macro [true, false].exists_one(x, x) == [true]"""
-    visit = Mock(return_value=[celtypes.BoolType(True), celtypes.BoolType(False)])
-    monkeypatch.setattr(Evaluator, "visit", visit)
-    build_macro_eval = Mock(return_value=lambda x: x)
-    monkeypatch.setattr(Evaluator, "build_macro_eval", build_macro_eval)
-
-    tree = macro_member_tree("exists_one")
-
-    evaluator_0 = Evaluator(tree, activation=Mock())
-    assert evaluator_0.member_dot_arg(tree.children[0]) == celtypes.BoolType(True)
-
-
-def test_member_dot_arg_reduce(monkeypatch):
-    """The reduce macro [0, 1, 2].reduce(r, i, 0, r + 2*i +1) == 9"""
-    visit = Mock(
-        side_effect=[
-            [celtypes.IntType(0), celtypes.IntType(1), celtypes.IntType(2)],
-            celtypes.IntType(0),
-        ]
-    )
-    monkeypatch.setattr(Evaluator, "visit", visit)
-    build_reduce_macro_eval = Mock(return_value=(lambda x, y: x + 2 * y + 1, 0))
-    monkeypatch.setattr(Evaluator, "build_reduce_macro_eval", build_reduce_macro_eval)
-
-    tree = macro_member_tree(
-        "reduce",
-        lark.Tree("ident", children=[lark.Token("IDENT", "r")]),
-        lark.Tree("ident", children=[lark.Token("IDENT", "i")]),
-        lark.Tree(data="expr", children=[]),  # Initialization
-        lark.Tree(data="expr", children=[]),  # Reduction function
-    )
-
-    evaluator_0 = Evaluator(tree, activation=Mock())
-    assert evaluator_0.member_dot_arg(tree.children[0]) == celtypes.IntType(9)
-
-
-def test_member_dot_arg_min(monkeypatch):
-    """The macro [3, 1, 2].min() == 1"""
-    visit = Mock(
-        return_value=[celtypes.IntType(3), celtypes.IntType(1), celtypes.IntType(2)]
-    )
-    monkeypatch.setattr(Evaluator, "visit", visit)
-
-    tree = macro_member_tree("min")
-
-    evaluator_0 = Evaluator(tree, activation=Mock())
-    assert evaluator_0.member_dot_arg(tree.children[0]) == celtypes.IntType(1)
-
-
-def test_member_dot_arg_min_error(monkeypatch):
-    """The macro [].min() is an error"""
-    visit = Mock(return_value=[])
-    monkeypatch.setattr(Evaluator, "visit", visit)
-
-    tree = macro_member_tree("min")
-
-    evaluator_0 = Evaluator(tree, activation=Mock())
-    result = evaluator_0.member_dot_arg(tree.children[0])
-    assert isinstance(result, CELEvalError)
 
 
 index_operator_params = [
@@ -1901,7 +1635,7 @@ def test_member_object_0():
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     with pytest.raises(CELSyntaxError):
         evaluator_0.member_object(tree.children[0])
 
@@ -1942,7 +1676,7 @@ def test_member_object_1():
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.member_object(tree.children[0]) == celtypes.IntType(42)
 
 
@@ -1977,7 +1711,7 @@ def test_member_object_2(monkeypatch):
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     pb = evaluator_0.member_object(tree.children[0])
     assert pb == sentinel.protobuf_object
     assert protobuf_annotation.mock_calls == [call({"field": sentinel.fieldinit})]
@@ -2008,7 +1742,7 @@ def test_member_object_3(monkeypatch):
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     pb = evaluator_0.member_object(tree.children[0])
     assert pb == sentinel.protobuf_object
     assert protobuf_annotation.mock_calls == [call(None)]
@@ -2041,7 +1775,7 @@ def test_member_object_error(monkeypatch):
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.member_object(tree.children[0]) == the_error
 
 
@@ -2054,7 +1788,7 @@ def test_primary_0():
 
     """
     tree = lark.Tree(data="primary", children=[], meta=Mock(line=1, column=1))
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     with pytest.raises(CELSyntaxError):
         evaluator_0.primary(tree)
 
@@ -2072,13 +1806,14 @@ def test_primary_broken():
         children=[lark.Tree(data="unexpected", children=[])],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     with pytest.raises(CELSyntaxError):
         evaluator_0.primary(tree)
 
 
 def test_primary_dot_ident_arg(monkeypatch):
-    ident_value = Mock(return_value=sentinel.value)
+    function = Mock(return_value=sentinel.value)
+    ident_value = Mock(return_value=function)
     monkeypatch.setattr(Evaluator, "ident_value", ident_value)
 
     tree = lark.Tree(
@@ -2088,15 +1823,21 @@ def test_primary_dot_ident_arg(monkeypatch):
                 data="dot_ident_arg",
                 children=[
                     lark.Token("IDENT", "name"),
-                    lark.Tree(data="exprlist", children=[]),
+                    lark.Tree(
+                        data="exprlist",
+                        children=[
+                            lark.Tree("literal", [lark.Token("INT_LIT", "42")]),
+                        ],
+                    ),
                 ],
             )
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.primary(tree) == sentinel.value
     assert ident_value.mock_calls == [call("name", root_scope=True)]
+    assert function.mock_calls == [call(celtypes.IntType(42))]
 
 
 def test_primary_dot_ident(monkeypatch):
@@ -2115,7 +1856,7 @@ def test_primary_dot_ident(monkeypatch):
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.primary(tree) == sentinel.value
     assert ident_value.mock_calls == [call("name", root_scope=True)]
 
@@ -2136,7 +1877,7 @@ def test_primary_dot_ident_not_found(monkeypatch):
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert isinstance(evaluator_0.primary(tree), CELEvalError)
     assert ident_value.mock_calls == [call("name", root_scope=True)]
 
@@ -2153,7 +1894,7 @@ def test_primary_ident_arg_has(monkeypatch):
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.primary(tree) == sentinel.value
     assert macro_has_eval.mock_calls == [call(sub_expr)]
 
@@ -2170,7 +1911,7 @@ def test_primary_ident_arg_dyn(monkeypatch):
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.primary(tree) == sentinel.value
     assert visit_children.mock_calls == [call(sub_expr)]
 
@@ -2191,7 +1932,7 @@ def test_primary_ident_arg_method(monkeypatch):
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.primary(tree) == sentinel.output
     assert visit_children.mock_calls == [call(sub_expr)]
     assert function_eval.mock_calls == [call("name", [sentinel.input])]
@@ -2242,7 +1983,7 @@ def test_primary_ident_good(monkeypatch):
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.primary(tree) == sentinel.value
     assert ident_value.mock_calls == [call("name")]
 
@@ -2263,7 +2004,7 @@ def test_primary_ident_bad(monkeypatch):
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert isinstance(evaluator_0.primary(tree), CELEvalError)
     assert ident_value.mock_calls == [call("name")]
 
@@ -2276,7 +2017,7 @@ def test_primary_paren_expr(monkeypatch):
         data="paren_expr", children=[lark.Tree(data="expr", children=[])]
     )
     tree = lark.Tree(data="primary", children=[paren_expr], meta=Mock(line=1, column=1))
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.primary(tree) == sentinel.value
     assert visit_children.mock_calls == [call(tree.children[0])]
 
@@ -2287,7 +2028,7 @@ def test_primary_list_lit_empty():
         children=[lark.Tree(data="list_lit", children=[])],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.primary(tree) == celpy.celtypes.ListType()
 
 
@@ -2301,7 +2042,7 @@ def test_primary_list_lit_nonempty(monkeypatch):
         children=[lark.Tree(data="list_lit", children=[exprlist])],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.primary(tree) == sentinel.list_instance
     assert visit_children.mock_calls == [call(tree.children[0])]
 
@@ -2312,7 +2053,7 @@ def test_primary_map_lit_empty():
         children=[lark.Tree(data="map_lit", children=[])],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.primary(tree) == celpy.celtypes.MapType()
 
 
@@ -2370,7 +2111,7 @@ def test_primary_literal(monkeypatch):
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.primary(tree) == sentinel.literal_value
     assert visit_children.mock_calls == [call(tree)]
 
@@ -2384,7 +2125,7 @@ def test_literal_broken():
 
     """
     tree = lark.Tree(data="literal", children=[], meta=Mock(line=1, column=1))
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     with pytest.raises(CELSyntaxError):
         evaluator_0.literal(tree)
 
@@ -2443,7 +2184,7 @@ def literals(request):
 
 def test_literals(literals):
     tree, expected = literals
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     if isinstance(expected, type):
         with pytest.raises(expected):
             x = evaluator_0.literal(tree)
@@ -2472,7 +2213,7 @@ def test_fieldinits(monkeypatch):
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.fieldinits(tree) == celpy.celtypes.MapType(
         {"Name": sentinel.literal_value}
     )
@@ -2503,7 +2244,7 @@ def test_fieldinits_duplicate(monkeypatch):
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     with pytest.raises(ValueError):
         evaluator_0.fieldinits(tree)
 
@@ -2523,10 +2264,21 @@ def test_mapinits_good():
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     assert evaluator_0.mapinits(tree) == celpy.celtypes.MapType(
         {celtypes.StringType("name"): celtypes.StringType("value")}
     )
+
+
+def test_mapinits_error():
+    """An error in a key or in a value is the result."""
+    error = CELEvalError("error")
+    name = celtypes.StringType("name")
+    tree = lark.Tree(data="mapinits", children=[])
+    evaluator_0 = Evaluator(tree, activation=Mock())
+    for keys_values in ([name, error], [error, name]):
+        evaluator_0.visit_children = Mock(return_value=keys_values)
+        assert evaluator_0.mapinits(tree) is error
 
 
 def test_mapinits_bad():
@@ -2552,6 +2304,366 @@ def test_mapinits_bad():
         ],
         meta=Mock(line=1, column=1),
     )
-    evaluator_0 = Evaluator(tree, activation=Mock())
+    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
     with pytest.raises(ValueError):
         evaluator_0.mapinits(tree)
+
+
+CEL_PARSERS = {}
+
+
+@pytest.fixture(params=[celpy.InterpretedRunner, celpy.CompiledRunner])
+def evaluate_cel(request, monkeypatch):
+    """Evaluate CEL source with each of the runners."""
+    # The parser is cached with the tree class of the first runner that used it.
+    parser = CEL_PARSERS.get(request.param)
+    monkeypatch.setattr(celparser.CELParser, "CEL_PARSER", parser)
+
+    def evaluate(source, functions=None, **context):
+        env = celpy.Environment(runner_class=request.param)
+        CEL_PARSERS[request.param] = celparser.CELParser.CEL_PARSER
+        program = env.program(env.compile(source), functions)
+        return program.evaluate(context)
+
+    return evaluate
+
+
+def ns_double(value):
+    return celtypes.IntType(2 * value)
+
+
+def ns_answer():
+    return celtypes.IntType(42)
+
+
+def test_qualified_function(evaluate_cel, monkeypatch):
+    """A function name may be qualified, and comes before a method of the same name."""
+    functions = {"ns.double": ns_double, "a.b.answer": ns_answer}
+    monkeypatch.setattr(celpy.evaluation, __name__, sys.modules[__name__], raising=False)
+    assert evaluate_cel("ns.double(21)", functions) == celtypes.IntType(42)
+    assert evaluate_cel("a.b.answer()", functions) == celtypes.IntType(42)
+    assert evaluate_cel(
+        "ns.double(ns.double(1))", functions, ns=celtypes.IntType(1)
+    ) == celtypes.IntType(4)
+    assert evaluate_cel(
+        "ns.size()", functions, ns=celtypes.StringType("abc")
+    ) == celtypes.IntType(3)
+
+
+def test_qualified_function_error(evaluate_cel, monkeypatch):
+    functions = {"ns.double": ns_double}
+    monkeypatch.setattr(celpy.evaluation, __name__, sys.modules[__name__], raising=False)
+    with pytest.raises(CELEvalError):
+        evaluate_cel("ns.double(1 / 0)", functions)
+    with pytest.raises(CELEvalError):
+        evaluate_cel("ns.double(1, 2)", functions)
+    with pytest.raises(CELEvalError):
+        evaluate_cel("ns.triple(1)", functions)
+
+
+macro_params = [
+    ("[1, 2].map(x, x * 2) == [2, 4]", True),
+    ("[1, 2, 3].map(x, x > 1, x * 2) == [4, 6]", True),
+    ("{'a': 1}.map(k, k + 'b') == ['ab']", True),
+    ("[0].map(x, 1 / x)", CELEvalError),
+    ("[1, 0].map(x, 1 / x == 1, x)", CELEvalError),
+    ("[1].map(x, true, x / 0)", CELEvalError),
+    ("[1, 2].map(x, x, x)", CELEvalError),
+    ("true || [0].map(x, 1 / x) == []", True),
+    ("[1, 2].map(x, [x].map(x, x + 1)[0]) == [2, 3]", True),
+    ("[1, 2, 3].filter(x, x > 1) == [2, 3]", True),
+    ("[1].filter(x, x)", CELEvalError),
+    ("[0].filter(x, 1 / x == 1)", CELEvalError),
+    ("[1, 2].all(x, x > 0)", True),
+    ("[1, 2].all(x, x > 1)", False),
+    ("[0, 2].all(x, 4 / x == 5)", False),
+    ("[0, 2].all(x, 4 / x == 2)", CELEvalError),
+    ("[1].all(x, x)", CELEvalError),
+    ("[].all(x, x)", True),
+    ("[1, 2].exists(x, x > 1)", True),
+    ("[1, 2].exists(x, x > 2)", False),
+    ("[0, 2].exists(x, 4 / x == 2)", True),
+    ("[0, 2].exists(x, 4 / x == 5)", CELEvalError),
+    ("[1].exists(x, x)", CELEvalError),
+    ("[1, 2].exists_one(x, x > 1)", True),
+    ("[1, 2].exists_one(x, x > 0)", False),
+    ("[0, 1].exists_one(x, 1 / x == 1)", CELEvalError),
+    ("[1].exists_one(x, x)", CELEvalError),
+    ("[0, 1, 2].reduce(r, i, 0, r + 2 * i + 1) == 9", True),
+    ("[1, 0].reduce(r, i, 1, r / i)", CELEvalError),
+    ("[3, 1, 2].min() == 1", True),
+    ("[].min()", CELEvalError),
+    ("[1, null].min()", CELEvalError),
+    ("missing.map(x, x)", CELEvalError),
+    # Two variables
+    ("[3, 4].all(i, v, v == i + 3)", True),
+    ("{'a': 1}.all(k, v, k == 'a' && v == 1)", True),
+    ("[0, 1].exists(i, v, 1 / v == 1)", True),
+    ("[0, 1].exists(i, v, 1 / v == 2)", CELEvalError),
+    ("[3, 4].exists_one(i, v, v > 3)", True),
+    ("{'a': 1}.existsOne(k, v, v == 1)", True),
+    ("[3, 4].transformList(i, v, i * v) == [0, 4]", True),
+    ("[3, 4].transformList(i, v, i > 0, v) == [4]", True),
+    ("{'a': 1}.transformList(k, v, k) == ['a']", True),
+    ("[3, 4].transformMap(i, v, v * 2) == {0: 6, 1: 8}", True),
+    ("{'a': 1, 'b': 2}.transformMap(k, v, k == 'b', v) == {'b': 2}", True),
+    ("[1, 0].transformMap(i, v, 1 / v)", CELEvalError),
+    ("[1].transformMap(i, v, v, v)", CELEvalError),
+    ("{'a': 'b'}.transformMapEntry(k, v, {v: k}) == {'b': 'a'}", True),
+    ("{'a': 'b', 'c': 'd'}.transformMapEntry(k, v, k == 'a', {v: k}) == {'b': 'a'}", True),
+    ("{'a': 'x', 'b': 'x'}.transformMapEntry(k, v, {v: k})", CELEvalError),
+    ("{'a': 'x'}.transformMapEntry(k, v, 1)", CELEvalError),
+    ("[1].map(i, i.transformList(i, v, v))", CELEvalError),
+]
+
+
+@pytest.mark.parametrize("source, expected", macro_params)
+def test_macro(evaluate_cel, source, expected):
+    if expected is CELEvalError:
+        with pytest.raises(CELEvalError):
+            evaluate_cel(source)
+    else:
+        assert evaluate_cel(source) == celtypes.BoolType(expected)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "null.map(x, x)",
+        "null.map(x, true, x)",
+        "null.filter(x, true)",
+        "null.all(x, true)",
+        "null.exists(x, true)",
+        "null.exists_one(x, true)",
+        "null.reduce(r, i, 0, r)",
+        "null.min()",
+        "size(null)",
+        "null.size()",
+        "size(1)",
+        "'abc'.map(x, x)",
+        "1.map(x, x)",
+    ],
+)
+def test_no_overload_issue_201(evaluate_cel, source):
+    """A receiver that is not a container is a CEL error, not an exception or a value."""
+    source = source.replace("null", "nothing").replace("1.map", "one.map")
+    with pytest.raises(CELEvalError) as exc_info:
+        evaluate_cel(source, nothing=None, one=celtypes.IntType(1))
+    # The CompiledRunner wraps the error in another one.
+    assert "no such overload" in repr(exc_info.value.args)
+
+
+@pytest.mark.parametrize("source", ["[1].map(x.y, x)", "[1].map(1, 2)", "[1].all(i, 1, i)", "[1].all(x, x, x > 0)"])
+def test_macro_bad_variable(evaluate_cel, source):
+    """The first arguments name variables, so they have to be distinct simple identifiers."""
+    with pytest.raises(CELSyntaxError):
+        evaluate_cel(source)
+
+
+one = celtypes.OptionalType(celtypes.IntType(1))
+none = celtypes.OptionalType()
+
+# The answers are those of cel-go.
+optional_params = [
+    ("optional.of(1)", one),
+    ("optional.none()", none),
+    ("optional.of(null).hasValue()", True),
+    ("optional.ofNonZeroValue('')", none),
+    ("optional.ofNonZeroValue(timestamp('0001-01-01T00:00:00Z'))", none),
+    ("optional.ofNonZeroValue(type(1)).hasValue()", True),
+    ("type(optional.none()) == optional_type", True),
+    # Selection and index
+    ("{'a': 1}.?a", one),
+    ("{'a': 1}.?b", none),
+    ("{'a': 1}[?'a']", one),
+    ("{'a': 1}[?'b']", none),
+    ("[1][?0]", one),
+    ("[1][?1]", none),
+    ("[1][?-1]", none),
+    ("optional.of({'a': [1]}).a[0]", one),
+    ("optional.of({'a': [1]}).a[5]", none),
+    ("optional.of({'a': [1]}).b[0]", none),
+    ("has({'a': {'b': 1}}.?a.b)", True),
+    ("has({'a': {'b': 1}}.?z.b)", False),
+    # The argument that is not needed is not evaluated.
+    ("optional.of(1).orValue(1 / 0)", 1),
+    ("optional.of(1).or(optional.of(1 / 0))", one),
+    ("optional.none().or(optional.of(1))", one),
+    ("optional.none().optMap(x, 1 / 0)", none),
+    ("optional.of(0).optMap(x, x + 1)", one),
+    ("optional.of(0).optFlatMap(x, [1][?x])", one),
+    # Literals
+    ("[?optional.of(1), ?optional.none(), 2]", [1, 2]),
+    ("{?'a': optional.of(1), ?'b': optional.none(), 'c': 2}", {"a": 1, "c": 2}),
+    ("optional.unwrap([optional.of(1), optional.none()])", [1]),
+    ("[optional.none(), optional.of(1)].unwrapOpt()", [1]),
+]
+
+
+@pytest.mark.parametrize("source, expected", optional_params)
+def test_optional(evaluate_cel, source, expected):
+    assert evaluate_cel(source) == expected
+
+
+optional_error_params = [
+    "optional.none().value()",
+    "optional.none().orValue(1 / 0)",
+    "optional.of(1 / 0)",
+    "optional.of(1).optMap(x, 1 / 0)",
+    "dyn(1).orValue(1)",
+    "dyn(1).hasValue()",
+    "dyn(1).optMap(x, x)",
+    "dyn(1).?a",
+    "[1][?'a']",
+    "[1][?0.5]",
+    "{'a': 1}[?null]",
+    "[?1]",
+    "{?'a': 1}",
+    "optional.unwrap([1])",
+    "optional.unwrap(1)",
+]
+
+
+@pytest.mark.parametrize("source", optional_error_params)
+def test_optional_error(evaluate_cel, source):
+    with pytest.raises(CELEvalError):
+        evaluate_cel(source)
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("[1, 2,]", [1, 2]),
+        ("[,]", []),
+        ("{'a': 1,}", {"a": 1}),
+        ("{,}", {}),
+        ("[?optional.of(1),]", [1]),
+    ],
+)
+def test_trailing_comma(evaluate_cel, source, expected):
+    assert evaluate_cel(source) == expected
+
+
+@pytest.mark.parametrize("source", ["[1,,]", "size([1],)", "{'a': 1,,}"])
+def test_trailing_comma_syntax_error(evaluate_cel, source):
+    with pytest.raises(celpy.CELParseError):
+        evaluate_cel(source)
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("{'a-b': 1}.`a-b`", 1),
+        ("{'a.b/c d': 1}.`a.b/c d`", 1),
+        ("{'in': {'b': 1}}.`in`.b", 1),
+        ("{'a-b': 1}.?`a-b`", one),
+        ("has({'a-b': 1}.`a-b`)", True),
+        ("has({'a-b': 1}.`b-a`)", False),
+    ],
+)
+def test_quoted_field(evaluate_cel, source, expected):
+    assert evaluate_cel(source) == expected
+
+
+@pytest.mark.parametrize("source", ["`a`", "{'a': 1}.`a$`", "{'': 1}.``", "[1].`map`(x, x)"])
+def test_quoted_field_syntax_error(evaluate_cel, source):
+    """Only the name of a field may have quotes."""
+    with pytest.raises(celpy.CELParseError):
+        evaluate_cel(source)
+
+
+@pytest.mark.parametrize(
+    "literal, expected",
+    [
+        (r"'\`\?'", "`?"),
+        (r"'\X41\x41\101'", "AAA"),
+        ("'''a\nb'''", "a\nb"),
+        (r"r'\?'", r"\?"),
+        # Not an octal escape: the first digit is at most 3.
+        (r"'\401'", r"\401"),
+    ],
+)
+def test_celstr_escapes(literal, expected):
+    assert celstr(lark.Token("STRING_LIT", literal)) == expected
+
+
+@pytest.mark.parametrize(
+    "literal, expected",
+    [
+        (r"b'\`\?'", b"`?"),
+        (r"b'\X41\377'", b"A\xff"),
+        ("b'''a\nb'''", b"a\nb"),
+        ("br'é'", "é".encode()),
+        ("br'''é'''", "é".encode()),
+    ],
+)
+def test_celbytes_escapes(literal, expected):
+    assert celbytes(lark.Token("BYTES_LIT", literal)) == expected
+
+
+conversion_params = [
+    (convert_int, "+42", celtypes.IntType(42)),
+    (convert_int, -1.9, celtypes.IntType(-1)),
+    (convert_int, celtypes.UintType(42), celtypes.IntType(42)),
+    (convert_int, celtypes.TimestampType("1969-12-31T23:59:59.5Z"), celtypes.IntType(-1)),
+    (convert_uint, "42", celtypes.UintType(42)),
+    (convert_uint, 1.9, celtypes.UintType(1)),
+    (convert_double, "0x1p4", celtypes.DoubleType(16.0)),
+    (convert_double, celtypes.IntType(1), celtypes.DoubleType(1.0)),
+    (convert_double, "-Infinity", celtypes.DoubleType("-inf")),
+    (convert_bool, "T", celtypes.BoolType(True)),
+    (convert_bool, "0", celtypes.BoolType(False)),
+    (convert_bytes, "\u00e9", celtypes.BytesType(b"\xc3\xa9")),
+    (convert_string, celtypes.BoolType(False), "false"),
+    (convert_string, celtypes.DoubleType(1e6), "1e+06"),
+    (convert_string, celtypes.DoubleType(-1.5e-7), "-1.5e-07"),
+    (convert_string, celtypes.DoubleType("inf"), "+Inf"),
+    (convert_string, celtypes.DoubleType("-inf"), "-Inf"),
+    (convert_string, celtypes.UintType(1), "1"),
+]
+
+
+@pytest.mark.parametrize("function, value, expected", conversion_params)
+def test_conversion(function, value, expected):
+    result = function(value)
+    assert result == expected
+    assert function(result) == expected
+
+
+conversion_error_params = [
+    (convert_int, ["0x10", " 1", "1_0", "\u0661", "", "1.5"]),
+    (convert_int, [2.0**63, -(2.0**63), float("nan"), float("inf")]),
+    (convert_uint, ["-1", "+1", "0x10", "1u", -0.5, -1, 2.0**64]),
+    (convert_double, ["1e400", " 1", "", "0x10", "1,5", "-nan"]),
+    (convert_bool, ["yes", "tRue", ""]),
+    (convert_string, [b"\xff"]),
+]
+
+
+@pytest.mark.parametrize(
+    "function, value", [(f, value) for f, values in conversion_error_params for value in values]
+)
+def test_conversion_error(function, value):
+    with pytest.raises(ValueError):
+        function(value)
+
+
+@pytest.mark.parametrize(
+    "function",
+    [convert_int, convert_uint, convert_double, convert_bool, convert_bytes, convert_string],
+)
+def test_conversion_no_overload(function):
+    """The constructors of the types accept some of these."""
+    values = [None, celtypes.ListType([celtypes.IntType(1)]), celtypes.MapType()]
+    if function not in (convert_bool, convert_string):
+        values.append(celtypes.BoolType(True))
+    for value in values:
+        with pytest.raises(TypeError):
+            function(value)
+
+
+def test_conversion_function_is_the_type():
+    """A call converts, and the name is still the type."""
+    env = celpy.Environment()
+    program = env.program(env.compile("int('42') == 42 && int == type(1)"))
+    assert program.evaluate({}) == celtypes.BoolType(True)

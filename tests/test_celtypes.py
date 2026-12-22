@@ -17,7 +17,9 @@ Test all the celtype methods.
 """
 
 import datetime
+import itertools
 import math
+import operator
 from unittest.mock import sentinel
 
 import pytest
@@ -119,8 +121,8 @@ def test_double_type():
     assert math.isclose(d_pi / d_e, 3.1415926 / 2.718281828)
     assert d_pi == d_pi
     assert d_pi != d_e
-    with pytest.raises(TypeError):
-        d_pi == StringType("nope")
+    assert d_pi != StringType("nope")
+    assert not d_pi == StringType("nope")
     assert hash(d_pi) == hash(d_pi)
     assert hash(d_pi) != hash(d_e)
     assert 2 / DoubleType(0.0) == float("inf")
@@ -292,22 +294,21 @@ def test_heterogeneous_numeric_comparison_uint_double():
     assert DoubleType(2.0) >= UintType(2)
 
 
-def test_heterogeneous_numeric_comparison_exact_beyond_2_53():
-    """A double cannot represent every integer above 2**53, so converting the
-    int side would make these (wrongly) equal."""
-    big_int = IntType(2**53 + 1)
+def test_heterogeneous_numeric_comparison_lossy_beyond_2_53():
+    """
+    A double cannot represent every integer above 2**53.
+    The comparison is of doubles, as the "lossy_double" conformance tests define.
+    """
     boundary_double = DoubleType(float(2**53))
-    assert big_int != boundary_double
-    assert not (big_int == boundary_double)
-    assert big_int > boundary_double
-    assert not (big_int < boundary_double)
-    assert boundary_double < big_int
-    assert boundary_double != big_int
-    # Same check against uint.
-    big_uint = UintType(2**53 + 1)
-    assert big_uint > boundary_double
-    assert boundary_double < big_uint
-    assert big_uint != boundary_double
+    for big in (IntType(2**53 + 1), UintType(2**53 + 1)):
+        assert big == boundary_double
+        assert boundary_double == big
+        assert not big > boundary_double
+        assert not boundary_double < big
+        assert big <= boundary_double
+    # Two integers are compared exactly.
+    assert IntType(2**53 + 1) != UintType(2**53)
+    assert IntType(2**53 + 1) > UintType(2**53)
 
 
 def test_heterogeneous_numeric_comparison_nan():
@@ -347,15 +348,57 @@ def test_heterogeneous_numeric_comparison_negative_zero():
 
 
 def test_heterogeneous_numeric_comparison_rejects_non_numeric_types():
-    """BoolType subclasses int, but is a distinct CEL type and stays rejected."""
-    with pytest.raises(TypeError):
-        IntType(1) == BoolType(True)
-    with pytest.raises(TypeError):
-        UintType(1) == BoolType(True)
-    with pytest.raises(TypeError):
-        DoubleType(1.0) == StringType("1.0")
-    with pytest.raises(TypeError):
-        IntType(1) < StringType("1")
+    """BoolType subclasses int, but is a distinct CEL type: it has no order with a number."""
+    for number in (IntType(1), UintType(1), DoubleType(1.0)):
+        for other in (BoolType(True), StringType("1"), None):
+            for compare in (operator.lt, operator.le, operator.gt, operator.ge):
+                with pytest.raises(TypeError):
+                    compare(number, other)
+                with pytest.raises(TypeError):
+                    compare(other, number)
+    assert BoolType(False) < BoolType(True)
+
+
+VALUES_OF_EACH_TYPE = [
+    None,
+    BoolType(True),
+    BytesType(b"1"),
+    DurationType("1s"),
+    IntType(1),
+    ListType([IntType(1)]),
+    MapType({StringType("1"): IntType(1)}),
+    StringType("1"),
+    TimestampType("2009-02-13T23:31:30Z"),
+]
+
+
+@pytest.mark.parametrize("x, y", itertools.permutations(VALUES_OF_EACH_TYPE, 2))
+def test_values_of_different_types_are_not_equal(x, y):
+    """
+    See https://github.com/google/cel-spec/blob/master/doc/langdef.md#equality
+
+    The rule holds inside a list, and for the values of a map.
+    """
+    assert x != y
+    assert not x == y
+    key = StringType("key")
+    for a, b in (
+        (ListType([x]), ListType([y])),
+        (MapType({key: x}), MapType({key: y})),
+    ):
+        assert a == a
+        assert not a != a
+        assert a != b
+        assert not a == b
+
+
+def test_equality_inside_a_container():
+    assert ListType([IntType(1)]) == ListType([DoubleType(1.0)])
+    assert MapType({IntType(1): UintType(2)}) == MapType({UintType(1): IntType(2)})
+    assert MapType({IntType(1): IntType(2)}) != MapType({BoolType(True): IntType(2)})
+    nan = DoubleType("NaN")
+    assert ListType([nan]) != ListType([nan])
+    assert MapType({StringType("a"): nan}) != MapType({StringType("a"): nan})
 
 
 def test_heterogeneous_numeric_arithmetic_still_rejected():
@@ -373,10 +416,8 @@ def test_list_type():
     )
     assert l_1 == l_1
     assert not l_1 == None
-    with pytest.raises(TypeError):
-        assert l_1 != l_2
-    with pytest.raises(TypeError):
-        assert not l_1 == l_2
+    assert l_1 != l_2
+    assert not l_1 == l_2
 
     assert repr(l_1) == "ListType([IntType(42), IntType(6), IntType(7)])"
     with pytest.raises(TypeError):
@@ -387,10 +428,8 @@ def test_list_type():
         l_1 > l_2
     with pytest.raises(TypeError):
         l_1 >= l_2
-    with pytest.raises(TypeError):
-        l_1 == DoubleType("42.0")
-    with pytest.raises(TypeError):
-        assert l_1 != DoubleType("42.0")
+    assert not l_1 == DoubleType("42.0")
+    assert l_1 != DoubleType("42.0")
     assert l_1 != ListType([IntType(42), IntType(42), IntType(42)])
     assert ListType() == ListType([])
     assert ListType(ListType([IntType(42)])) == ListType([IntType(42)])
@@ -433,9 +472,9 @@ def test_map_type():
     with pytest.raises(TypeError):
         MapType(3.1415926)
     with pytest.raises(TypeError):
-        assert m_1 != m_2
-    with pytest.raises(TypeError):
-        assert not m_1 == m_2
+        MapType([(DoubleType(1.0), IntType(1))])
+    assert m_1 != m_2
+    assert not m_1 == m_2
     assert repr(m_1) == (
         "MapType({StringType('A'): IntType(42), "
         "StringType('X'): IntType(6), "
@@ -454,10 +493,8 @@ def test_map_type():
         m_1 > m_2
     with pytest.raises(TypeError):
         m_1 >= m_2
-    with pytest.raises(TypeError):
-        m_1 == DoubleType("42.0")
-    with pytest.raises(TypeError):
-        assert m_1 != DoubleType("42.0")
+    assert not m_1 == DoubleType("42.0")
+    assert m_1 != DoubleType("42.0")
     assert m_1 != MapType(
         {
             StringType("A"): IntType(42),
@@ -505,8 +542,9 @@ def test_timestamp_type():
     assert ts_1 == ts_1_m
     with pytest.raises(ValueError):
         TimestampType("2009-02-13T23:31:xyZ")
+    assert TimestampType(IntType(1234567890)) == ts_1
     with pytest.raises(TypeError):
-        TimestampType(IntType(42))
+        TimestampType(BoolType(True))
     assert repr(ts_1) == repr(ts_1_m)
     assert str(ts_1) == "2009-02-13T23:31:30Z"
     assert TimestampType(2009, 2, 13, 23, 31, 0) + DurationType("30s") == ts_1
@@ -635,3 +673,49 @@ def test_message_type():
     assert mt_2["value"] == IntType(42)
     with pytest.raises(TypeError):
         MessageType("not", "good")
+
+
+def test_timestamp_nanoseconds():
+    ts = TimestampType("2020-01-01T00:00:00.999999999Z")
+    assert (ts.microsecond, ts.nanosecond) == (999999, 999)
+    assert str(ts) == "2020-01-01T00:00:00.999999999Z"
+    assert str(TimestampType("2020-01-01T00:00:00.1234567891Z")).endswith(".123456789Z")
+    second = TimestampType("2020-01-01T00:00:01Z")
+    ns = DurationType("1ns")
+    assert ts + ns == ns + ts == second
+    assert second - ns == ts
+    assert second - ts == ns
+    assert str(TimestampType(ts)) == str(ts)
+    earlier = TimestampType("2020-01-01T00:00:00.999999998Z")
+    assert earlier < ts and earlier <= ts and ts > earlier and ts >= earlier
+    assert earlier != ts and not earlier == ts and not earlier >= ts
+    assert ts <= ts and ts >= ts and not ts < ts and not ts > ts
+    assert hash(ts) == hash(TimestampType(ts))
+    assert not ts == datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc)
+    with pytest.raises(TypeError):
+        ts < ns
+
+
+def test_duration_nanoseconds():
+    ns = DurationType("1ns")
+    second = DurationType("1s")
+    assert str(ns) == "0.000000001s"
+    assert str(second - ns) == "0.999999999s"
+    assert str(ns - second) == str(-(second - ns)) == "-0.999999999s"
+    assert str(DurationType(1, nanos=500)) == "1.0000005s"
+    assert DurationType("1.9ns") == ns
+    assert DurationType("1\u00b5s") == DurationType("1\u03bcs") == DurationType("1000ns")
+    assert ns < DurationType("2ns") and ns <= ns and DurationType("2ns") > ns and ns >= ns
+    assert ns != DurationType("2ns")
+    assert hash(ns) == hash(DurationType(ns))
+    assert datetime.timedelta(seconds=1) - ns == second - ns
+    assert DurationType("-1.234567s").getMilliseconds() == IntType(-1234)
+    assert DurationType("-90m").getHours() == IntType(-1)
+    with pytest.raises(ValueError):
+        DurationType(".s")
+    with pytest.raises(TypeError):
+        ns < IntType(1)
+    with pytest.raises(TypeError):
+        ns + IntType(1)
+    with pytest.raises(TypeError):
+        ns - IntType(1)

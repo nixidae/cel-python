@@ -53,17 +53,20 @@ during evaluation. It's a union of the :py:class:`celpy.celtypes.CELTypes` type 
 import collections
 import datetime
 import logging
+import math
 import operator
 import os
 import re
 import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Sized
-from functools import reduce, wraps
+from decimal import Decimal
+from functools import wraps
 from re import Match
 from string import Template
 from textwrap import dedent
 from typing import (
     Any,
+    NamedTuple,
     Optional,
     TypeVar,
     Union,
@@ -291,53 +294,18 @@ def boolean(
 
 def operator_in(item: Result, container: Result) -> Result:
     """
-    CEL contains test; ignores type errors.
+    CEL contains test: is an item of a list, or a key of a map, equal to this item?
 
-    During evaluation of ``'elem' in [1, 'elem', 2]``,
-    CEL will raise internal exceptions for ``'elem' == 1`` and ``'elem' == 2``.
-    The :exc:`TypeError` exceptions are gracefully ignored.
-
-    During evaluation of ``'elem' in [1u, 'str', 2, b'bytes']``, however,
-    CEL will raise internal exceptions every step of the way, and an exception
-    value is the final result. (Not ``False`` from the one non-exceptional comparison.)
-
-    It would be nice to make use of the following::
-
-        eq_test = eval_error("no such overload", TypeError)(lambda x, y: x == y)
-
-    It seems like ``next(iter(filter(lambda x: eq_test(c, x) for c in container))))``
-    would do it. But. It's not quite right for the job.
-
-    There need to be three results, something :py:func:`filter` doesn't handle.
-    These are the choices:
-
-    -   True. There was a item found. Exceptions may or may not have been found.
-    -   False. No item found AND no exceptions.
-    -   CELEvalError. Either:
-        - No item found AND at least one exception or
-        - The input item or container itself was already an error
-
-    To an extent this is a little like the ``exists()`` macro.
-    We can think of ``container.contains(item)`` as ``container.exists(r, r == item)``.
-    However, exists() tends to silence exceptions, where this can expose them.
-
-    ..  todo:: This may be better done as
-
-        ``reduce(logical_or, (item == c for c in container), BoolType(False))``
+    Values of different types are not equal. This is not an error.
     """
     if isinstance(item, CELEvalError):
         return item
     if isinstance(container, CELEvalError):
         return container
+    if not isinstance(container, (list, dict)):
+        raise TypeError(f"no such overload: {type(item)} in {type(container)}")
 
-    result_value: Result = celpy.celtypes.BoolType(False)
-    for c in cast(Iterable[Result], container):
-        try:
-            if c == item:
-                return celpy.celtypes.BoolType(True)
-        except TypeError as ex:
-            logger.debug("operator_in(%s, %s) --> %s", item, container, ex)
-            result_value = CELEvalError("no such overload", ex.__class__, ex.args)
+    result_value = celpy.celtypes.BoolType(any(c == item for c in container))
     logger.debug("operator_in(%r, %r) = %r", item, container, result_value)
     return result_value
 
@@ -475,6 +443,32 @@ def operator_mod(left: Result, right: Result) -> Result:
     return arithmetic(operator.mod, left, right)
 
 
+def operator_getitem(container: Result, key: Result) -> Result:
+    """
+    CEL index: an item of a list, or the value for a key of a map.
+
+    A list index is a number with an integer value, of any numeric type.
+    It has no "from the end" meaning when it is negative, and a ``bool`` is not a number.
+    """
+    if isinstance(container, CELEvalError):
+        return container
+    if isinstance(key, CELEvalError):
+        return key
+    if not isinstance(container, (list, str, bytes, type)):
+        return cast(Result, container[key])  # type: ignore[index]
+    if not isinstance(container, list) or not isinstance(
+        key,
+        (celpy.celtypes.IntType, celpy.celtypes.UintType, celpy.celtypes.DoubleType),
+    ):
+        raise TypeError(f"no such overload: {type(container)}[{type(key)}]")
+    if isinstance(key, celpy.celtypes.DoubleType) and not key.is_integer():
+        raise TypeError(f"unsupported index value {key} in list")
+    index = int(key)
+    if not 0 <= index < len(container):
+        raise IndexError(f"index out of bounds: {index}")
+    return cast(Result, container[index])
+
+
 def function_size(container: Result) -> Result:
     """
     The size() function applied to a Value.
@@ -487,16 +481,29 @@ def function_size(container: Result) -> Result:
 
     For other types, this will raise a Python :exc:`TypeError`.
     (This is captured and becomes an :exc:`CELEvalError` Result.)
-
-    ..  todo:: check container type for celpy.celtypes.StringType, celpy.celtypes.BytesType,
-        celpy.celtypes.ListType and celpy.celtypes.MapType
     """
-    if container is None:
-        return celpy.celtypes.IntType(0)
+    if not isinstance(container, (str, bytes, list, dict)):
+        raise TypeError(f"no such overload: size({type(container)})")
     sized_container = cast(Sized, container)
     result_value = celpy.celtypes.IntType(len(sized_container))
     logger.debug("function_size(%r) = %r", container, result_value)
     return result_value
+
+
+def function_min(container: Result) -> Result:
+    """
+    The smallest item of a list. Not formally part of CEL.
+    """
+    if not isinstance(container, list):
+        raise TypeError(f"no such overload: min({type(container)})")
+    try:
+        # Note. The Result type includes None, which will raise an exception.
+        return cast(Result, min(container))  # type: ignore [type-var]
+    except ValueError as ex:
+        err = "Attempt to reduce an empty sequence or a sequence with a None value"
+        value = CELEvalError(err, ex.__class__, ex.args)
+        value.__cause__ = ex
+        return value
 
 
 def function_contains(
@@ -628,6 +635,253 @@ def bool_ne(a: Result, b: Result) -> Result:
     return boolean(operator.ne)(a, b)
 
 
+def optional_type(value: Result) -> celpy.celtypes.OptionalType:
+    """The receiver of a function of an optional."""
+    if not isinstance(value, celpy.celtypes.OptionalType):
+        raise TypeError(f"no such overload: {type(value)} is not an optional")
+    return value
+
+
+def optional_of(value: celpy.celtypes.Value) -> Result:
+    return celpy.celtypes.OptionalType(value)
+
+
+def optional_none() -> Result:
+    return celpy.celtypes.OptionalType()
+
+
+def optional_of_non_zero_value(value: celpy.celtypes.Value) -> Result:
+    if celpy.celtypes.is_zero_value(value):
+        return celpy.celtypes.OptionalType()
+    return celpy.celtypes.OptionalType(value)
+
+
+def optional_unwrap(values: Result) -> Result:
+    """The values in a list of optionals, without the absent ones."""
+    if not isinstance(values, celpy.celtypes.ListType):
+        raise TypeError(f"no such overload: {type(values)} is not a list")
+    optionals = [optional_type(item) for item in values]
+    return celpy.celtypes.ListType([o.value() for o in optionals if o.has_value()])
+
+
+def optional_has_value(value: Result) -> Result:
+    return celpy.celtypes.BoolType(optional_type(value).has_value())
+
+
+def optional_value(value: Result) -> Result:
+    return optional_type(value).value()
+
+
+def optional_select(member: Result, name: str) -> Result:
+    """The value of ``member.?name``."""
+    if isinstance(member, CELEvalError):
+        return member
+    if isinstance(member, NameContainer):
+        return (
+            celpy.celtypes.OptionalType(member[name].value)
+            if name in member
+            else celpy.celtypes.OptionalType()
+        )
+    if isinstance(member, celpy.celtypes.MessageType):
+        # A field that the message does not declare is an error.
+        member.get(name)
+    return celpy.celtypes.optional_item(
+        cast(celpy.celtypes.Value, member), celpy.celtypes.StringType(name)
+    )
+
+
+def optional_index(member: Result, key: Result) -> Result:
+    """The value of ``member[?key]``."""
+    if isinstance(member, CELEvalError):
+        return member
+    if isinstance(key, CELEvalError):
+        return key
+    return celpy.celtypes.optional_item(cast(celpy.celtypes.Value, member), key)
+
+
+def optional_element(value: Result) -> list[Result]:
+    """What ``[?value]`` puts in a list: the value, or nothing when it is absent."""
+    if isinstance(value, CELEvalError):
+        return [value]
+    optional = optional_type(value)
+    return [optional.value()] if optional.has_value() else []
+
+
+def optional_entry(key: Any, value: Result) -> list[tuple[Any, Result]]:
+    """What ``{?key: value}`` puts in a map: the entry, or nothing when the value is absent."""
+    return [(key, item) for item in optional_element(value)]
+
+
+# The conversion functions have the name of a type, and the name is also the value ``type(x)`` gives.
+# So ``base_functions`` has the type, and a call of it uses the function in :py:data:`conversion_functions`.
+# The constructors of the types accept more, for the benefit of Python code.
+
+
+def _no_conversion(name: str, value: Result) -> TypeError:
+    return TypeError(f"no such overload: {name}({type(value)})")
+
+
+def convert_int(value: Result) -> Result:
+    """
+    CEL ``int()``.
+
+    >>> convert_int(celpy.celtypes.StringType("-42"))
+    IntType(-42)
+    >>> convert_int(celpy.celtypes.DoubleType(-1.9))
+    IntType(-1)
+    """
+    if isinstance(value, celpy.celtypes.MessageType):
+        return celpy.celtypes.IntType(value)
+    if isinstance(value, str):
+        if not re.fullmatch(r"[+-]?[0-9]+", value):
+            raise ValueError(f"invalid int {value!r}")
+        return celpy.celtypes.IntType(int(value))
+    if isinstance(value, float):
+        if not -(2.0**63) < value < 2.0**63:
+            raise ValueError("integer overflow")
+        return celpy.celtypes.IntType(value)
+    if isinstance(value, celpy.celtypes.TimestampType):
+        # The seconds before 1970 round down too.
+        return celpy.celtypes.IntType(math.floor(value.timestamp()))
+    if isinstance(value, int) and not isinstance(
+        value, (bool, celpy.celtypes.BoolType)
+    ):
+        return celpy.celtypes.IntType(value)
+    raise _no_conversion("int", value)
+
+
+def convert_uint(value: Result) -> Result:
+    """CEL ``uint()``."""
+    if isinstance(value, celpy.celtypes.MessageType):
+        return celpy.celtypes.UintType(value)
+    if isinstance(value, str):
+        if not re.fullmatch(r"[0-9]+", value):
+            raise ValueError(f"invalid uint {value!r}")
+        return celpy.celtypes.UintType(int(value))
+    if isinstance(value, float):
+        if not 0.0 <= value < 2.0**64:
+            raise ValueError("unsigned integer overflow")
+        return celpy.celtypes.UintType(value)
+    if isinstance(value, int) and not isinstance(
+        value, (bool, celpy.celtypes.BoolType)
+    ):
+        return celpy.celtypes.UintType(value)
+    raise _no_conversion("uint", value)
+
+
+def convert_double(value: Result) -> Result:
+    """
+    CEL ``double()``.
+
+    >>> convert_double(celpy.celtypes.StringType("1e3"))
+    DoubleType(1000.0)
+    >>> convert_double(celpy.celtypes.StringType("0x1p4"))
+    DoubleType(16.0)
+    """
+    if isinstance(value, celpy.celtypes.MessageType):
+        return celpy.celtypes.DoubleType(value)
+    if isinstance(value, str):
+        # Python accepts spaces, digits of other scripts, and a NaN with a sign.
+        if re.search(r"[^!-~]|^[+-]nan$", value, re.IGNORECASE):
+            raise ValueError(f"invalid double {value!r}")
+        is_hex = re.match(r"[+-]?0[xX].*[pP]", value)
+        number = float.fromhex(value) if is_hex else float(value)
+        if math.isinf(number) and "inf" not in value.lower():
+            raise ValueError(f"double overflow {value!r}")
+        return celpy.celtypes.DoubleType(number)
+    if isinstance(value, (int, float)) and not isinstance(
+        value, (bool, celpy.celtypes.BoolType)
+    ):
+        return celpy.celtypes.DoubleType(value)
+    raise _no_conversion("double", value)
+
+
+def convert_bool(value: Result) -> Result:
+    """CEL ``bool()``."""
+    if isinstance(value, celpy.celtypes.MessageType):
+        return celpy.celtypes.BoolType(value)
+    if isinstance(value, str):
+        if value in {"1", "t", "T", "true", "TRUE", "True"}:
+            return celpy.celtypes.BoolType(True)
+        if value in {"0", "f", "F", "false", "FALSE", "False"}:
+            return celpy.celtypes.BoolType(False)
+        raise ValueError(f"invalid bool {value!r}")
+    if isinstance(value, (bool, celpy.celtypes.BoolType)):
+        return celpy.celtypes.BoolType(value)
+    raise _no_conversion("bool", value)
+
+
+def convert_bytes(value: Result) -> Result:
+    """CEL ``bytes()``."""
+    if isinstance(value, (str, bytes, celpy.celtypes.MessageType)):
+        return celpy.celtypes.BytesType(cast(bytes, value))
+    raise _no_conversion("bytes", value)
+
+
+def double_text(value: float) -> str:
+    """
+    The shortest text for a double, in the format of cel-go.
+
+    >>> [double_text(d) for d in (1.0, 100000.0, 1000000.0, 0.0001, 0.00001, -0.0)]
+    ['1', '100000', '1e+06', '0.0001', '1e-05', '-0']
+    >>> [double_text(float(d)) for d in ("nan", "inf", "-inf")]
+    ['NaN', '+Inf', '-Inf']
+    """
+    # A CEL double compares only with a CEL double.
+    value = float(value)
+    if math.isnan(value):
+        return "NaN"
+    if math.isinf(value):
+        return "+Inf" if value > 0 else "-Inf"
+    sign, digit_tuple, exponent = Decimal(float.__repr__(value)).as_tuple()
+    digits = "".join(str(d) for d in digit_tuple).rstrip("0") or "0"
+    # The power of ten of the first digit.
+    power = len(digit_tuple) + cast(int, exponent) - 1 if value else 0
+    if -4 <= power < 6:
+        if power < 0:
+            text = f"0.{'0' * (-power - 1)}{digits}"
+        else:
+            whole = digits[: power + 1].ljust(power + 1, "0")
+            fraction = digits[power + 1 :]
+            text = f"{whole}.{fraction}" if fraction else whole
+    else:
+        mantissa = f"{digits[0]}.{digits[1:]}" if digits[1:] else digits
+        text = f"{mantissa}e{'-' if power < 0 else '+'}{abs(power):02}"
+    return f"-{text}" if sign else text
+
+
+def convert_string(value: Result) -> Result:
+    """
+    CEL ``string()``.
+
+    >>> convert_string(celpy.celtypes.BoolType(True))
+    StringType('true')
+    >>> convert_string(celpy.celtypes.DoubleType(1.0))
+    StringType('1')
+    """
+    if isinstance(value, (str, bytes, celpy.celtypes.MessageType)):
+        return celpy.celtypes.StringType(cast(str, value))
+    if isinstance(value, (bool, celpy.celtypes.BoolType)):
+        return celpy.celtypes.StringType("true" if value else "false")
+    if isinstance(value, float):
+        return celpy.celtypes.StringType(double_text(value))
+    if isinstance(
+        value, (int, celpy.celtypes.TimestampType, celpy.celtypes.DurationType)
+    ):
+        return celpy.celtypes.StringType(str(value))
+    raise _no_conversion("string", value)
+
+
+conversion_functions: dict[Any, CELFunction] = {
+    celpy.celtypes.BoolType: convert_bool,
+    celpy.celtypes.BytesType: convert_bytes,
+    celpy.celtypes.DoubleType: convert_double,
+    celpy.celtypes.IntType: convert_int,
+    celpy.celtypes.StringType: convert_string,
+    celpy.celtypes.UintType: convert_uint,
+}
+
+
 # User-defined functions can override items in this mapping.
 base_functions: dict[str, CELFunction] = {
     "!_": celpy.celtypes.logical_not,
@@ -647,7 +901,7 @@ base_functions: dict[str, CELFunction] = {
     "_||_": celpy.celtypes.logical_or,
     "_&&_": celpy.celtypes.logical_and,
     "_?_:_": celpy.celtypes.logical_condition,
-    "_[_]": operator.getitem,
+    "_[_]": operator_getitem,
     # The "methods" are actually named functions that can be overridden.
     # The function version delegates to class methods.
     # Yes, it's a bunch of indirection, but it permits simple overrides.
@@ -655,6 +909,8 @@ base_functions: dict[str, CELFunction] = {
     # This is generally made available via the _in_ operator.
     "size": function_size,
     "contains": function_contains,
+    # Not formally part of CEL...
+    "min": function_min,
     # Universally available
     "type": celpy.celtypes.TypeType,
     # StringType methods, used by :py:meth:`Evaluator.method_eval`
@@ -685,6 +941,17 @@ base_functions: dict[str, CELFunction] = {
     "string": celpy.celtypes.StringType,
     "timestamp": celpy.celtypes.TimestampType,
     "uint": celpy.celtypes.UintType,
+    # Optional types. See :py:data:`member_macros` for the functions that do not evaluate each argument.
+    "_?._": optional_select,
+    "_[?_]": optional_index,
+    "optional_type": celpy.celtypes.OptionalType,
+    "optional.of": optional_of,
+    "optional.none": optional_none,
+    "optional.ofNonZeroValue": optional_of_non_zero_value,
+    "optional.unwrap": optional_unwrap,
+    "unwrapOpt": optional_unwrap,
+    "hasValue": optional_has_value,
+    "value": optional_value,
 }
 
 
@@ -1468,6 +1735,79 @@ class Activation:
         )
 
 
+def qualified_name(tree: lark.Tree) -> str | None:
+    """
+    The dotted name a ``member`` tree spells, or ``None`` when the tree is anything else.
+
+    A function name may be qualified. ``sets.contains(a, b)`` calls the function ``sets.contains``;
+    it does not call ``contains`` on a value named ``sets``.
+    Both are a ``member_dot_arg``, so this name decides which one it is.
+
+    >>> parser = celpy.CELParser()
+    >>> qualified_name(parser.parse("a.b"))
+    'a.b'
+    >>> qualified_name(parser.parse("a[0].b")) is None
+    True
+    """
+    names: list[str] = []
+    while True:
+        if tree.data == "member_dot":
+            names.append(cast(lark.Token, tree.children[1]).value)
+        elif tree.data == "ident":
+            names.append(cast(lark.Token, tree.children[0]).value)
+            return ".".join(reversed(names))
+        elif len(tree.children) != 1 or tree.data in {
+            "literal",
+            "paren_expr",
+            "list_lit",
+            "map_lit",
+        }:
+            return None
+        tree = cast(lark.Tree, tree.children[0])
+
+
+def bind_variables(trees: Sequence[lark.Tree]) -> str:
+    """
+    The names a macro binds, joined by ``", "``.
+
+    These are its first argument, or its first two. Each must be a simple identifier.
+    """
+    names = [qualified_name(tree) for tree in trees]
+    for tree, name in zip(trees, names):
+        if name is None or "." in name:
+            raise CELSyntaxError(
+                "argument must be a simple name",
+                line=tree.meta.line,
+                column=tree.meta.column,
+            )
+        if names.count(name) > 1:
+            raise CELSyntaxError(
+                f"duplicate variable name: {name}",
+                line=tree.meta.line,
+                column=tree.meta.column,
+            )
+    return ", ".join(cast(list[str], names))
+
+
+def field_selection(exprlist: lark.Tree) -> tuple[lark.Tree, str]:
+    """
+    The tree of ``e`` and the name of ``f`` in the argument ``e.f`` of ``has()``.
+
+    Any other argument is a syntax error.
+    """
+    tree = exprlist
+    while len(tree.children) == 1 and isinstance(tree.children[0], lark.Tree):
+        tree = tree.children[0]
+    if tree.data != "member_dot":
+        raise CELSyntaxError(
+            "invalid argument to has() macro",
+            line=getattr(exprlist.meta, "line", None),
+            column=getattr(exprlist.meta, "column", None),
+        )
+    member, name = cast(tuple[lark.Tree, lark.Token], tree.children)
+    return member, name.value
+
+
 def trace(
     method: Callable[["Evaluator", lark.Tree], Any],
 ) -> Callable[["Evaluator", lark.Tree], Any]:
@@ -1582,14 +1922,18 @@ class Evaluator(lark.visitors.Interpreter[Result]):
         self.logger.debug("Evaluator activation: %r", self.activation)
         # self.logger.debug("functions: %r", self.functions)  # Refactor ``self.functions`` into an Activation
 
-    def sub_evaluator(self, ast: lark.Tree) -> "Evaluator":
+    def macro_expression(self, ast: lark.Tree) -> "MacroExpression":
         """
-        Build an evaluator for a sub-expression in a macro.
+        Build the callable that a macro function evaluates once for each item.
 
-        :param ast: The AST for the expression in the macro.
-        :return: A new `Evaluator` instance.
+        :param ast: The AST for an expression in the macro, or for the member.
+        :return: A function of an ``Activation``, the shape the transpiled code has.
         """
-        return Evaluator(ast, activation=self.activation)
+
+        def evaluate(activation: Activation) -> Result:
+            return cast(Result, Evaluator(ast, activation=activation).visit(ast))
+
+        return evaluate
 
     def set_activation(self, values: Context) -> "Evaluator":
         """
@@ -1645,7 +1989,10 @@ class Evaluator(lark.visitors.Interpreter[Result]):
         return result_value
 
     def function_eval(
-        self, name_token: lark.Token, exprlist: Iterable[Result] | None = None
+        self,
+        name_token: lark.Token,
+        exprlist: Iterable[Result] | None = None,
+        function: CELFunction | None = None,
     ) -> Result:
         """
         Function evaluation.
@@ -1653,12 +2000,14 @@ class Evaluator(lark.visitors.Interpreter[Result]):
         - Object creation and type conversions.
         - Other functions like ``size()`` or ``type()``
         - Extension functions
+
+        The name is the one of the function, unless the caller has resolved it.
         """
-        function: CELFunction
         try:
             # TODO: Transitive Lookup of function in all parent activation contexts.
             # function = self.functions[name_token.value]  # Refactor ``self.functions`` into an Activation
-            function = self.activation.resolve_function(name_token.value)
+            if function is None:
+                function = self.activation.resolve_function(name_token.value)
         except KeyError as ex:
             err = (
                 f"undeclared reference to '{name_token}' "
@@ -1676,6 +2025,8 @@ class Evaluator(lark.visitors.Interpreter[Result]):
             for expr in list_exprlist:
                 if isinstance(expr, CELEvalError):
                     return expr
+            if isinstance(function, type):
+                function = conversion_functions.get(function, function)
             return function(*list_exprlist)
         except ValueError as ex:
             value = CELEvalError(
@@ -1747,7 +2098,7 @@ class Evaluator(lark.visitors.Interpreter[Result]):
             value.__cause__ = ex
             return value
 
-    def macro_has_eval(self, exprlist: lark.Tree) -> celpy.celtypes.BoolType:
+    def macro_has_eval(self, exprlist: lark.Tree) -> Result:
         """
         The has(e.f) macro.
 
@@ -1780,9 +2131,10 @@ class Evaluator(lark.visitors.Interpreter[Result]):
 
         5.  In all other cases, has(e.f) evaluates to an error.
 
+        An error in e is the result. See :py:func:`macro_has` for a value that has no fields.
         """
-        has_values = self.visit_children(exprlist)
-        return celpy.celtypes.BoolType(not isinstance(has_values[0], CELEvalError))
+        member, name = field_selection(exprlist)
+        return macro_has(self.activation, name, lambda activation: self.visit(member))
 
     @trace
     def expr(self, tree: lark.Tree) -> Result:
@@ -2164,144 +2516,6 @@ class Evaluator(lark.visitors.Interpreter[Result]):
                 column=tree.meta.column,
             )
 
-    def build_macro_eval(
-        self, child: lark.Tree
-    ) -> Callable[[celpy.celtypes.Value], Any]:
-        """
-        Builds macro function.
-
-        For example
-
-            ``[1, 2, 3].map(n, n/2)``
-
-        Builds the function = ``lambda n: n/2``.
-
-        The function will expose exceptions, disabling short-circuit ``||`` and ``&&``.
-
-        The `child` is a `member_dot_arg` construct:
-
-        - [0] is the expression to the left of the '.'
-
-        - [1] is the function, `map`, to the right of the `.`
-
-        - [2] is the arguments in ()'s.
-          Within this, there are two children: a variable and an expression.
-        """
-        args = cast(lark.Tree, child.children[2])
-        var_tree, expr_tree = cast(tuple[lark.Tree, lark.Tree], args.children)
-        idents = list(var_tree.find_data("ident"))
-        if len(idents) != 1:
-            # Essentially impossible.
-            raise CELSyntaxError(  # pragma: no cover
-                f"{child.data} {child.children}: bad macro node",
-                line=child.meta.line,
-                column=child.meta.column,
-            )
-        identifier = cast(lark.Token, idents[0].children[0]).value
-        nested_eval = self.sub_evaluator(ast=expr_tree)
-
-        def sub_expr(v: celpy.celtypes.Value) -> Any:
-            return nested_eval.evaluate({identifier: v})
-
-        return sub_expr
-
-    def build_ss_macro_eval(
-        self, child: lark.Tree
-    ) -> Callable[[celpy.celtypes.Value], Any]:
-        """
-        Builds macro function for short-circuit logical evaluation ignoring exception values.
-
-        For example
-
-            ``[1, 2, 'hello'].exists(n, n >= 2)``
-
-        Builds the function = ``lambda n: n >= 2``.
-
-        The function will swallow exceptions, enabling short-circuit ``||`` and ``&&``.
-        """
-        args = cast(lark.Tree, child.children[2])
-        var_tree, expr_tree = cast(tuple[lark.Tree, lark.Tree], args.children)
-        idents = list(var_tree.find_data("ident"))
-        if len(idents) != 1:
-            # Essentially impossible.
-            raise CELSyntaxError(  # pragma: no cover
-                f"{child.data} {child.children}: bad macro node",
-                line=child.meta.line,
-                column=child.meta.column,
-            )
-        identifier = cast(lark.Token, idents[0].children[0]).value
-        # identifier = FindIdent.in_tree(var_tree)
-        # if identifier is None:  # pragma: no cover
-        #     # This seems almost impossible.
-        #     raise CELSyntaxError(
-        #         f"{child.data} {child.children}: bad macro node",
-        #         line=child.meta.line,
-        #         column=child.meta.column,
-        #     )
-        # nested_eval = Evaluator(ast=expr_tree, activation=self.activation)
-        nested_eval = self.sub_evaluator(ast=expr_tree)
-
-        def sub_expr(v: celpy.celtypes.Value) -> Any:
-            try:
-                return nested_eval.evaluate({identifier: v})
-            except CELEvalError as ex:
-                return ex
-
-        return sub_expr
-
-    def build_reduce_macro_eval(
-        self, child: lark.Tree
-    ) -> tuple[Callable[[Result, Result], Result], lark.Tree]:
-        """
-        Builds macro function and initial expression for reduce().
-
-        For example
-
-            ``[0, 1, 2].reduce(r, i, 0, r + 2*i+1)``
-
-        Builds the function = ``lambda r, i: r + 2*i+1`` and initial value = 0.
-
-        The `child` is a `member_dot_arg` construct:
-
-        - [0] is the expression to the left of the '.'
-
-        - [1] is the function, `reduce`, to the right of the `.`
-
-        - [2] is the arguments in ()'s.
-          Within this, there are four children: two variables and two expressions.
-        """
-        args = cast(lark.Tree, child.children[2])
-        reduce_var_tree, iter_var_tree, init_expr_tree, expr_tree = cast(
-            tuple[lark.Tree, lark.Tree, lark.Tree, lark.Tree], args.children
-        )
-        reduce_idents = list(reduce_var_tree.find_data("ident"))
-        iter_idents = list(iter_var_tree.find_data("ident"))
-        if len(reduce_idents) != 1 or len(iter_idents) != 1:  # pragma: no cover
-            # This seems almost impossible.
-            raise CELSyntaxError(
-                f"{child.data} {child.children}: bad macro node",
-                line=child.meta.line,
-                column=child.meta.column,
-            )
-        reduce_ident = cast(lark.Token, reduce_idents[0].children[0]).value
-        iter_ident = cast(lark.Token, iter_idents[0].children[0]).value
-        # reduce_ident = FindIdent.in_tree(reduce_var_tree)
-        # iter_ident = FindIdent.in_tree(iter_var_tree)
-        # if reduce_ident is None or iter_ident is None:  # pragma: no cover
-        #     # This seems almost impossible.
-        #     raise CELSyntaxError(
-        #         f"{child.data} {child.children}: bad macro node",
-        #         line=child.meta.line,
-        #         column=child.meta.column,
-        #     )
-        # nested_eval = Evaluator(ast=expr_tree, activation=self.activation)
-        nested_eval = self.sub_evaluator(ast=expr_tree)
-
-        def sub_expr(r: Result, i: Result) -> Result:
-            return nested_eval.evaluate({reduce_ident: r, iter_ident: i})
-
-        return sub_expr, init_expr_tree
-
     @trace
     def member(self, tree: lark.Tree) -> Result:
         """
@@ -2397,6 +2611,8 @@ class Evaluator(lark.visitors.Interpreter[Result]):
             except KeyError:
                 err = f"no such member in mapping: {property_name!r}"
                 result_value = CELEvalError(err, KeyError, None, tree=tree)
+        elif isinstance(member, celpy.celtypes.OptionalType):
+            result_value = self.optional_eval("_?._", tree, member, property_name)
         else:
             err = f"{member!r} with type: '{type(member)}' does not support field selection"
             result_value = CELEvalError(err, TypeError, None, tree=tree)
@@ -2421,122 +2637,60 @@ class Evaluator(lark.visitors.Interpreter[Result]):
         - member "." IDENT "(" [exprlist] ")" -- used for string operations
 
         - member "." IDENT "(" ")"  -- used for a several timestamp operations.
-        """
-        sub_expr: CELFunction
-        result_value: Result
-        reduction: Result
-        CELBoolFunction = Callable[
-            [celpy.celtypes.BoolType, Result], celpy.celtypes.BoolType
-        ]
 
+        A qualified function name, for example ``sets.contains(a, b)``, comes before all of these.
+        See https://github.com/google/cel-spec/blob/master/doc/langdef.md#name-resolution
+        """
+        result_value: Result
         member_tree, method_name_token = cast(
             tuple[lark.Tree, lark.Token], tree.children[:2]
         )
 
-        if method_name_token.value in {
-            "map",
-            "filter",
-            "all",
-            "exists",
-            "exists_one",
-            # Extensions to CEL...
-            "reduce",
-            "min",
-        }:
-            # TODO: These can be refactored to share the macro_xyz() functions
-            # used by Transpiled code.
-
-            member_list = cast(celpy.celtypes.ListType, self.visit(member_tree))
-
-            if isinstance(member_list, CELEvalError):
-                return member_list
-
-            if method_name_token.value == "map":
-                sub_expr = self.build_macro_eval(tree)
-                mapping = cast(
-                    Iterable[celpy.celtypes.Value], map(sub_expr, member_list)
+        namespace = qualified_name(member_tree)
+        if namespace is not None:
+            function_name = f"{namespace}.{method_name_token.value}"
+            if function_name in self.activation.functions:
+                arguments = (
+                    self.visit_children(cast(lark.Tree, tree.children[2]))
+                    if len(tree.children) == 3
+                    else []
                 )
-                result_value = celpy.celtypes.ListType(mapping)
-                return result_value
+                return self.function_eval(lark.Token("IDENT", function_name), arguments)
 
-            elif method_name_token.value == "filter":
-                sub_expr = self.build_macro_eval(tree)
-                result_value = celpy.celtypes.ListType(filter(sub_expr, member_list))
-                return result_value
+        macro_arguments = (
+            cast(lark.Tree, tree.children[2]).children
+            if len(tree.children) == 3
+            else []
+        )
+        macro = member_macros.get((method_name_token.value, len(macro_arguments)))
+        if macro is not None:
+            variables = bind_variables(
+                cast(list[lark.Tree], macro_arguments[: macro.variables])
+            )
+            expressions = [
+                self.macro_expression(cast(lark.Tree, argument))
+                for argument in macro_arguments[macro.variables :]
+            ]
+            return macro.function(
+                self.activation,
+                variables,
+                *expressions,
+                self.macro_expression(member_tree),
+            )
 
-            elif method_name_token.value == "all":
-                sub_expr = self.build_ss_macro_eval(tree)
-                and_oper = cast(
-                    CELBoolFunction,
-                    eval_error("no such overload", TypeError)(
-                        celpy.celtypes.logical_and
-                    ),
-                )
-                reduction = reduce(
-                    and_oper, map(sub_expr, member_list), celpy.celtypes.BoolType(True)
-                )
-                return reduction
-
-            elif method_name_token.value == "exists":
-                sub_expr = self.build_ss_macro_eval(tree)
-                or_oper = cast(
-                    CELBoolFunction,
-                    eval_error("no such overload", TypeError)(
-                        celpy.celtypes.logical_or
-                    ),
-                )
-                reduction = reduce(
-                    or_oper, map(sub_expr, member_list), celpy.celtypes.BoolType(False)
-                )
-                return reduction
-
-            elif method_name_token.value == "exists_one":
-                # Is there exactly 1?
-                sub_expr = self.build_macro_eval(tree)
-                count = sum(1 for value in member_list if bool(sub_expr(value)))
-                return celpy.celtypes.BoolType(count == 1)
-
-            # Not formally part of CEL...
-            elif method_name_token.value == "reduce":
-                # Apply a function to reduce the list to a single value.
-                # The `tree` is a `member_dot_arg` construct with (member, method_name, args)
-                # The args have two variables and two expressions.
-                reduce_expr, init_expr_tree = self.build_reduce_macro_eval(tree)
-                initial_value = self.visit(init_expr_tree)
-                reduction = reduce(reduce_expr, member_list, initial_value)
-                return cast(Result, reduction)
-
-            # Not formally part of CEL...
-            elif method_name_token.value == "min":
-                # Special case of "reduce()"
-                # with <member>.min() -> <member>.reduce(r, i, int_max, r < i ? r : i)
-                try:
-                    # Note. The Result type includes None, which will raise an exception.
-                    reduction = min(member_list)  # type: ignore [type-var]
-                except ValueError as ex:
-                    err = "Attempt to reduce an empty sequence or a sequence with a None value"
-                    reduction = CELEvalError(err, ex.__class__, ex.args, tree=tree)
-                return reduction
-
-            else:
-                raise RuntimeError("Internal Design Error")  # pragma: no cover
-
+        # Not a macro: a method evaluation.
+        # Evaluate member, method IDENT and (if present) exprlist and apply.
+        if len(tree.children) == 2:
+            member, ident = cast(tuple[Result, lark.Token], self.visit_children(tree))
+            result_value = self.method_eval(member, ident)
         else:
-            # Not a macro: a method evaluation.
-            # Evaluate member, method IDENT and (if present) exprlist and apply.
-            if len(tree.children) == 2:
-                member, ident = cast(
-                    tuple[Result, lark.Token], self.visit_children(tree)
-                )
-                result_value = self.method_eval(member, ident)
-            else:
-                # assert len(tree.children) == 3
-                member, ident, expr_iter = cast(
-                    tuple[Result, lark.Token, Iterable[Result]],
-                    self.visit_children(tree),
-                )
-                result_value = self.method_eval(member, ident, expr_iter)
-            return result_value
+            # assert len(tree.children) == 3
+            member, ident, expr_iter = cast(
+                tuple[Result, lark.Token, Iterable[Result]],
+                self.visit_children(tree),
+            )
+            result_value = self.method_eval(member, ident, expr_iter)
+        return result_value
 
     @trace
     def member_index(self, tree: lark.Tree) -> Result:
@@ -2556,6 +2710,8 @@ class Evaluator(lark.visitors.Interpreter[Result]):
         func = self.activation.resolve_function("_[_]")
         values = self.visit_children(tree)
         member, index = values
+        if isinstance(member, celpy.celtypes.OptionalType):
+            return self.optional_eval("_[?_]", tree, member, index)
         try:
             return func(member, index)
         except TypeError as ex:
@@ -2577,6 +2733,49 @@ class Evaluator(lark.visitors.Interpreter[Result]):
             value = CELEvalError("invalid_argument", ex.__class__, ex.args, tree=tree)
             value.__cause__ = ex
             return value
+
+    @trace
+    def member_opt_dot(self, tree: lark.Tree) -> Result:
+        """
+        member_opt_dot : member "." "?" IDENT
+
+        An optional with the field, or ``optional.none()`` when there is no such field.
+        """
+        member_tree, name_token = cast(tuple[lark.Tree, lark.Token], tree.children)
+        member = self.visit(member_tree)
+        return self.optional_eval("_?._", tree, member, name_token.value)
+
+    @trace
+    def member_opt_index(self, tree: lark.Tree) -> Result:
+        """
+        member_opt_index : member "[" "?" expr "]"
+
+        An optional with the item, or ``optional.none()`` when there is no such item.
+        """
+        member, index = self.visit_children(tree)
+        return self.optional_eval("_[?_]", tree, member, index)
+
+    def optional_eval(
+        self, op_name: str, tree: lark.Tree, member: Result, key: Any
+    ) -> Result:
+        """Look up a field or an item that may be absent. Only a wrong type is an error."""
+        func = self.activation.resolve_function(op_name)
+        try:
+            return cast(CELFunction, func)(member, key)
+        except (TypeError, KeyError) as ex:
+            self.logger.debug("%s(%s, %s) --> %s", op_name, member, key, ex)
+            value = CELEvalError("no such overload", ex.__class__, ex.args, tree=tree)
+            value.__cause__ = ex
+            return value
+
+    @trace
+    def opt_expr(self, tree: lark.Tree) -> Result:
+        """
+        opt_expr       : "?" expr
+
+        The value is an optional. The list or the map that this is in unwraps it.
+        """
+        return self.visit_children(tree)[0]
 
     @trace
     def member_object(self, tree: lark.Tree) -> Result:
@@ -2714,19 +2913,20 @@ class Evaluator(lark.visitors.Interpreter[Result]):
             # "." IDENT ["(" [exprlist] ")"]
             # Leading "." means the name is resolved in the root scope **only**.
             # No searching through alternative packages.
-            # len(child) == 1 -- "." IDENT
-            # len(child) == 2 -- "." IDENT "(" exprlist ")" -- TODO: Implement dot_ident_arg.
             values = self.visit_children(child)
             name_token = cast(lark.Token, values[0])
-            # Should not be a Function, should only be a Result
-            # TODO: implement dot_ident_arg using ``function_eval()``, which should match this code.
             try:
                 result_value = cast(
                     Result, self.ident_value(name_token.value, root_scope=True)
                 )
             except KeyError as ex:
-                result_value = CELEvalError(
-                    ex.args[0], ex.__class__, ex.args, tree=tree
+                return CELEvalError(ex.args[0], ex.__class__, ex.args, tree=tree)
+            if child.data == "dot_ident_arg":
+                # A function, or a type that makes a message.
+                return self.function_eval(
+                    name_token,
+                    cast(Iterable[Result], values[1] if len(values) == 2 else []),
+                    function=cast(CELFunction, result_value),
                 )
             return result_value
 
@@ -2839,8 +3039,20 @@ class Evaluator(lark.visitors.Interpreter[Result]):
     def exprlist(self, tree: lark.Tree) -> Result:
         """
         exprlist       : expr ("," expr)*
+
+        The items of a list may be optional: ``[?expr]``.
         """
-        values = self.visit_children(tree)
+        values: list[Result] = []
+        for item, value in zip(tree.children, self.visit_children(tree)):
+            if isinstance(item, lark.Tree) and item.data == "opt_expr":
+                try:
+                    values.extend(optional_element(value))
+                except TypeError as ex:
+                    return CELEvalError(
+                        "no such overload", ex.__class__, ex.args, tree=tree
+                    )
+            else:
+                values.append(value)
         errors = (v for v in values if isinstance(v, CELEvalError))
         try:
             return next(errors)
@@ -2863,15 +3075,22 @@ class Evaluator(lark.visitors.Interpreter[Result]):
         """
         fields: dict[str, Any] = {}
         pairs = cast(
-            Iterable[tuple[lark.Token, lark.Tree]],
+            Iterable[tuple[lark.Token | lark.Tree, lark.Tree]],
             zip(tree.children[0::2], tree.children[1::2]),
         )
         for ident_node, expr_node in pairs:
-            ident = ident_node.value
-            expr = cast(celpy.celtypes.Value, self.visit_children(expr_node)[0])
+            value = self.visit_children(expr_node)[0]
+            optional = isinstance(ident_node, lark.Tree)
+            ident = str(
+                ident_node.children[0]
+                if isinstance(ident_node, lark.Tree)
+                else ident_node
+            )
             if ident in fields:
                 raise ValueError(f"Duplicate field label {ident!r}")
-            fields[ident] = expr
+            fields.update(
+                optional_entry(ident, value) if optional else [(ident, value)]
+            )
         return celpy.celtypes.MessageType(**fields)
 
     @trace
@@ -2882,27 +3101,20 @@ class Evaluator(lark.visitors.Interpreter[Result]):
         Extract the key expr's and value expr's to a list of pairs.
         This raises an exception on a duplicate key.
 
-        .. TODO:: CEL question.
-
-            Is ``{'a': 1, 'b': 2/0}['a']`` a meaningful result in CEL?
-            Or is this an error because the entire member object is erroneous?
-
-        ..  TODO:: Refactor to use MapType([(key, value),...]) init, which checks for duplicates.
-
-            This simplifies to ``celpy.celtypes.MapType(pairs)``
+        An error in any key or value is the result, whether or not the map's user needs it.
+        ``{'a': 1, 'b': 2/0}['a']`` is an error in cel-go.
         """
-        result_value = celpy.celtypes.MapType()
-
-        # Not sure if this cast is sensible. Should a CELEvalError propagate up from the
-        # sub-expressions? See the error check in :py:func:`exprlist`.
-        keys_values = cast(list[celpy.celtypes.Value], self.visit_children(tree))
-        pairs = zip(keys_values[0::2], keys_values[1::2])
-        for key, value in pairs:
-            if key in result_value:
-                raise ValueError(f"Duplicate key {key!r}")
-            result_value[key] = value
-
-        return result_value
+        values = self.visit_children(tree)
+        for value in values:
+            if isinstance(value, CELEvalError):
+                return value
+        entries: list[tuple[Any, Any]] = []
+        for key_tree, key, item in zip(tree.children[0::2], values[0::2], values[1::2]):
+            if cast(lark.Tree, key_tree).data == "opt_expr":
+                entries.extend(optional_entry(key, item))
+            else:
+                entries.append((key, item))
+        return celpy.celtypes.MapType(entries)
 
 
 # GLOBAL activation used by Transpiled code.
@@ -2958,102 +3170,506 @@ def result(activation: Activation, cel_expr: Callable[[Activation], Result]) -> 
     return value
 
 
+# The expression in a macro, and the member it applies to.
+MacroExpression = Callable[[Activation], Result]
+
+
+def macro_range(
+    activation: Activation, cel_gen: MacroExpression
+) -> list[Result] | CELEvalError:
+    """
+    The items a macro iterates over: the elements of a list, or the keys of a map.
+
+    Anything else, ``null`` included, has no overload.
+    """
+    source = result(activation, cel_gen)
+    if isinstance(source, CELEvalError):
+        return source
+    if isinstance(source, (list, dict)):
+        return list(source)
+    return CELEvalError(
+        "no such overload", TypeError, (f"{type(source)} is not a range",)
+    )
+
+
+def macro_eval(
+    activation: Activation, cel_expr: MacroExpression, **variables: Any
+) -> Result:
+    """The value or the error of a macro's expression, with the macro's variables bound."""
+    return result(activation.nested_activation(vars=variables), cel_expr)
+
+
+def macro_test(
+    activation: Activation, cel_expr: MacroExpression, **variables: Any
+) -> celpy.celtypes.BoolType | CELEvalError:
+    """The same for a predicate, which has to be a ``bool``. There is no "truthiness" in CEL."""
+    value = macro_eval(activation, cel_expr, **variables)
+    if isinstance(value, (celpy.celtypes.BoolType, CELEvalError)):
+        return value
+    return CELEvalError(
+        "no such overload", TypeError, (f"{type(value)} is not a bool",)
+    )
+
+
+def macro_items(
+    activation: Activation, names: str, cel_gen: MacroExpression
+) -> list[tuple[Result, dict[str, Result]]] | CELEvalError:
+    """
+    Each key of a macro's range, with the macro's variables bound for it.
+
+    One name is the element of a list, or the key of a map.
+    Two names, ``"i, v"``, are the index and the element of a list, or the key and the value of a map.
+    See https://pkg.go.dev/github.com/google/cel-go/ext#TwoVarComprehensions
+    """
+    first, _, second = names.partition(", ")
+    if not second:
+        source = macro_range(activation, cel_gen)
+        if isinstance(source, CELEvalError):
+            return source
+        return [
+            (celpy.celtypes.IntType(index), {first: item})
+            for index, item in enumerate(source)
+        ]
+    value = result(activation, cel_gen)
+    keys = macro_range(activation, lambda activation: value)
+    if isinstance(keys, CELEvalError):
+        return keys
+    if isinstance(value, dict):
+        return [(key, {first: key, second: value[key]}) for key in keys]
+    return [
+        (
+            celpy.celtypes.IntType(index),
+            {first: celpy.celtypes.IntType(index), second: item},
+        )
+        for index, item in enumerate(keys)
+    ]
+
+
+def macro_transform(
+    activation: Activation,
+    bind_variables: str,
+    cel_test: MacroExpression | None,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> list[tuple[Result, Result]] | CELEvalError:
+    """The key, and the value of expr, for each item that passes test. This is most of the macros."""
+    items = macro_items(activation, bind_variables, cel_gen)
+    if isinstance(items, CELEvalError):
+        return items
+    r: list[tuple[Result, Result]] = []
+    for key, variables in items:
+        if cel_test is not None:
+            keep = macro_test(activation, cel_test, **variables)
+            if isinstance(keep, CELEvalError):
+                return keep
+            if not keep:
+                continue
+        value = macro_eval(activation, cel_expr, **variables)
+        if isinstance(value, CELEvalError):
+            return value
+        r.append((key, value))
+    return r
+
+
+def macro_has(
+    activation: Activation, name: str, cel_gen: Callable[[Activation], Result]
+) -> Result:
+    """
+    The result of a has(e.f) macro: is there an f in the value of e?
+
+    Only the last selection is tested, so an error in e is the result.
+    A value that has no fields is an error too.
+    """
+    member = result(activation, cel_gen)
+    if isinstance(member, CELEvalError):
+        return member
+    if isinstance(member, NameContainer):
+        return celpy.celtypes.BoolType(name in member)
+    if not isinstance(member, celpy.celtypes.MapType):
+        # An optional, or a type error.
+        select = cast(CELFunction, activation.resolve_function("_?._"))
+        value = result(activation, lambda activation: select(member, name))
+        if isinstance(value, CELEvalError):
+            return value
+        return optional_has_value(value)
+    field = result(activation, lambda activation: member.get(name))
+    return celpy.celtypes.BoolType(not isinstance(field, CELEvalError))
+
+
 def macro_map(
     activation: Activation,
-    bind_variable: str,
-    cel_expr: Callable[[Activation], celpy.celtypes.Value],
-    cel_gen: Callable[[Activation], Iterable[Activation]],
+    bind_variables: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
 ) -> Result:
-    """The results of a source.map(v, expr) macro: a list of values."""
-    activations = (
-        activation.nested_activation(vars={bind_variable: cast(Result, _value)})
-        for _value in cel_gen(activation)
+    """The results of a source.map(v, expr) or source.transformList(i, v, expr) macro: a list."""
+    return macro_map_filter(activation, bind_variables, None, cel_expr, cel_gen)
+
+
+def macro_map_filter(
+    activation: Activation,
+    bind_variables: str,
+    cel_test: MacroExpression | None,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """
+    The results of a source.map(v, test, expr) or source.transformList(i, v, test, expr) macro:
+    expr for each item that passes test.
+    """
+    r = macro_transform(activation, bind_variables, cel_test, cel_expr, cel_gen)
+    if isinstance(r, CELEvalError):
+        return r
+    return celpy.celtypes.ListType([cast(celpy.celtypes.Value, v) for _, v in r])
+
+
+def macro_transform_map(
+    activation: Activation,
+    bind_variables: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """The results of a source.transformMap(k, v, expr) macro: a map with the same keys."""
+    return macro_transform_map_filter(
+        activation, bind_variables, None, cel_expr, cel_gen
     )
-    return celpy.celtypes.ListType(map(cel_expr, activations))
+
+
+def macro_transform_map_filter(
+    activation: Activation,
+    bind_variables: str,
+    cel_test: MacroExpression | None,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """The results of a source.transformMap(k, v, test, expr) macro."""
+    r = macro_transform(activation, bind_variables, cel_test, cel_expr, cel_gen)
+    if isinstance(r, CELEvalError):
+        return r
+    return celpy.celtypes.MapType(cast(list[tuple[Any, Any]], r))
+
+
+def macro_transform_map_entry(
+    activation: Activation,
+    bind_variables: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """The results of a source.transformMapEntry(k, v, expr) macro: the maps of expr, merged."""
+    return macro_transform_map_entry_filter(
+        activation, bind_variables, None, cel_expr, cel_gen
+    )
+
+
+def macro_transform_map_entry_filter(
+    activation: Activation,
+    bind_variables: str,
+    cel_test: MacroExpression | None,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """
+    The results of a source.transformMapEntry(k, v, test, expr) macro.
+
+    Two entries with the same key are an error.
+    """
+    r = macro_transform(activation, bind_variables, cel_test, cel_expr, cel_gen)
+    if isinstance(r, CELEvalError):
+        return r
+    merged = celpy.celtypes.MapType()
+    for _, entry in r:
+        if not isinstance(entry, dict):
+            return CELEvalError(
+                "no such overload", TypeError, (f"{type(entry)} is not a map",)
+            )
+        for key, value in entry.items():
+            if key in merged:
+                return CELEvalError(
+                    f"insert failed: key {key!r} already exists", ValueError, (key,)
+                )
+            merged[key] = value
+    return merged
 
 
 def macro_filter(
     activation: Activation,
     bind_variable: str,
-    cel_expr: Callable[[Activation], celpy.celtypes.Value],
-    cel_gen: Callable[[Activation], Iterable[Activation]],
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
 ) -> Result:
     """The results of a source.filter(v, expr) macro: a list of values."""
-    r: list[celpy.celtypes.Value] = []
-    for value in cel_gen(activation):
-        f = cel_expr(
-            activation.nested_activation(vars={bind_variable: cast(Result, value)})
-        )
-        if bool(f):
-            r.append(cast(celpy.celtypes.Value, value))
-    return celpy.celtypes.ListType(iter(r))
+    source = macro_range(activation, cel_gen)
+    if isinstance(source, CELEvalError):
+        return source
+    r: list[Result] = []
+    for item in source:
+        keep = macro_test(activation, cel_expr, **{bind_variable: item})
+        if isinstance(keep, CELEvalError):
+            return keep
+        if keep:
+            r.append(item)
+    return celpy.celtypes.ListType(cast(list[celpy.celtypes.Value], r))
 
 
 def macro_exists_one(
     activation: Activation,
-    bind_variable: str,
-    cel_expr: Callable[[Activation], celpy.celtypes.Value],
-    cel_gen: Callable[[Activation], Iterable[Activation]],
+    bind_variables: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
 ) -> Result:
-    """The results of a source.exists_one(v, expr) macro: a list of values.
-
-    Note the short-circuit concept.
-    Count the True; Break on an Exception
     """
+    The results of a source.exists_one(v, expr) or source.exists_one(i, v, expr) macro: is there exactly one?
+
+    This does not short-circuit, so an error in any test is the result.
+    """
+    items = macro_items(activation, bind_variables, cel_gen)
+    if isinstance(items, CELEvalError):
+        return items
     count = 0
-    activations = (
-        activation.nested_activation(vars={bind_variable: cast(Result, _value)})
-        for _value in cel_gen(activation)
-    )
-    for result in filter(cel_expr, activations):
-        count += 1 if bool(result) else 0
+    for _, variables in items:
+        found = macro_test(activation, cel_expr, **variables)
+        if isinstance(found, CELEvalError):
+            return found
+        count += bool(found)
     return celpy.celtypes.BoolType(count == 1)
 
 
 def macro_exists(
     activation: Activation,
-    bind_variable: str,
-    cel_expr: Callable[[Activation], celpy.celtypes.Value],
-    cel_gen: Callable[[Activation], Iterable[Activation]],
+    bind_variables: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
 ) -> Result:
-    """The results of a source.exists(v, expr) macro: a list of values."""
-    activations = (
-        activation.nested_activation(vars={bind_variable: cast(Result, _value)})
-        for _value in cel_gen(activation)
-    )
-    return celpy.celtypes.BoolType(
-        reduce(
-            cast(
-                Callable[[celpy.celtypes.BoolType, Result], celpy.celtypes.BoolType],
-                celpy.celtypes.logical_or,
-            ),
-            (result(act, cel_expr) for act in activations),
-            celpy.celtypes.BoolType(False),
-        )
-    )
+    """
+    The results of a source.exists(v, expr) or source.exists(i, v, expr) macro: the tests joined by ``||``.
+
+    One ``true`` is the answer, whatever errors the other tests have.
+    """
+    items = macro_items(activation, bind_variables, cel_gen)
+    if isinstance(items, CELEvalError):
+        return items
+    error: CELEvalError | None = None
+    for _, variables in items:
+        found = macro_test(activation, cel_expr, **variables)
+        if isinstance(found, CELEvalError):
+            error = error or found
+        elif found:
+            return found
+    return celpy.celtypes.BoolType(False) if error is None else error
 
 
 def macro_all(
     activation: Activation,
-    bind_variable: str,
-    cel_expr: Callable[[Activation], celpy.celtypes.Value],
-    cel_gen: Callable[[Activation], Iterable[Activation]],
+    bind_variables: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
 ) -> Result:
-    """The results of a source.all(v, expr) macro: a list of values."""
-    activations = (
-        activation.nested_activation(vars={bind_variable: cast(Result, _value)})
-        for _value in cel_gen(activation)
-    )
-    return celpy.celtypes.BoolType(
-        reduce(
-            cast(
-                Callable[[celpy.celtypes.BoolType, Result], celpy.celtypes.BoolType],
-                celpy.celtypes.logical_and,
-            ),
-            (result(act, cel_expr) for act in activations),
-            celpy.celtypes.BoolType(True),
+    """
+    The results of a source.all(v, expr) or source.all(i, v, expr) macro: the tests joined by ``&&``.
+
+    One ``false`` is the answer, whatever errors the other tests have.
+    """
+    items = macro_items(activation, bind_variables, cel_gen)
+    if isinstance(items, CELEvalError):
+        return items
+    error: CELEvalError | None = None
+    for _, variables in items:
+        found = macro_test(activation, cel_expr, **variables)
+        if isinstance(found, CELEvalError):
+            error = error or found
+        elif not found:
+            return found
+    return celpy.celtypes.BoolType(True) if error is None else error
+
+
+def macro_reduce(
+    activation: Activation,
+    bind_variables: str,
+    cel_init: MacroExpression,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """
+    The results of a source.reduce(r, i, init, expr) macro. Not formally part of CEL.
+
+    For example, ``[0, 1, 2].reduce(r, i, 0, r + 2*i+1)`` is 9.
+    """
+    source = macro_range(activation, cel_gen)
+    if isinstance(source, CELEvalError):
+        return source
+    reduce_variable, iter_variable = bind_variables.split(", ")
+    value = result(activation, cel_init)
+    for item in source:
+        if isinstance(value, CELEvalError):
+            return value
+        value = macro_eval(
+            activation, cel_expr, **{reduce_variable: value, iter_variable: item}
         )
+    return value
+
+
+def macro_optional(
+    activation: Activation, cel_gen: MacroExpression
+) -> celpy.celtypes.OptionalType | CELEvalError:
+    """The optional that a macro applies to."""
+    member = result(activation, cel_gen)
+    if isinstance(member, (celpy.celtypes.OptionalType, CELEvalError)):
+        return member
+    return CELEvalError(
+        "no such overload", TypeError, (f"{type(member)} is not an optional",)
     )
+
+
+def macro_optional_or(
+    activation: Activation,
+    bind_variables: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """The results of optional.or(expr): this optional when it has a value, else expr."""
+    member = macro_optional(activation, cel_gen)
+    if isinstance(member, CELEvalError) or member.has_value():
+        return member
+    return result(activation, cel_expr)
+
+
+def macro_optional_or_value(
+    activation: Activation,
+    bind_variables: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """The results of optional.orValue(expr): the value when there is one, else expr."""
+    member = macro_optional(activation, cel_gen)
+    if isinstance(member, CELEvalError):
+        return member
+    return member.value() if member.has_value() else result(activation, cel_expr)
+
+
+def macro_optional_flat_map(
+    activation: Activation,
+    bind_variable: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """The results of optional.optFlatMap(v, expr), where expr is an optional."""
+    member = macro_optional(activation, cel_gen)
+    if isinstance(member, CELEvalError) or not member.has_value():
+        return member
+    return macro_eval(activation, cel_expr, **{bind_variable: member.value()})
+
+
+def macro_optional_map(
+    activation: Activation,
+    bind_variable: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """The results of optional.optMap(v, expr): an optional of expr when there is a value."""
+    member = macro_optional(activation, cel_gen)
+    if isinstance(member, CELEvalError) or not member.has_value():
+        return member
+    value = macro_eval(activation, cel_expr, **{bind_variable: member.value()})
+    if isinstance(value, CELEvalError):
+        return value
+    return celpy.celtypes.OptionalType(cast(celpy.celtypes.Value, value))
+
+
+# The types that have an order.
+ORDERED = (
+    celpy.celtypes.BoolType,
+    celpy.celtypes.BytesType,
+    celpy.celtypes.DoubleType,
+    celpy.celtypes.DurationType,
+    celpy.celtypes.IntType,
+    celpy.celtypes.StringType,
+    celpy.celtypes.TimestampType,
+    celpy.celtypes.UintType,
+)
+
+
+def sort_by_keys(
+    items: Sequence[celpy.celtypes.Value], keys: Sequence[celpy.celtypes.Value]
+) -> Result:
+    """
+    The items in the order of their keys. All keys have the same type.
+
+    >>> sort_by_keys(["a", "b"], [celpy.celtypes.IntType(2), celpy.celtypes.IntType(1)])
+    ListType(['b', 'a'])
+    """
+    if keys and not isinstance(keys[0], ORDERED):
+        return CELEvalError("list elements must be comparable", TypeError, ())
+    if len({type(key) for key in keys}) > 1:
+        return CELEvalError("list elements must have the same type", TypeError, ())
+    order = sorted(range(len(keys)), key=lambda index: cast(Any, keys[index]))
+    return celpy.celtypes.ListType([items[index] for index in order])
+
+
+def macro_sort_by(
+    activation: Activation,
+    bind_variable: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """
+    The results of a source.sortBy(v, expr) macro, of the ``lists`` extension library.
+
+    For example, ``[3, 1, 2].sortBy(i, -i)`` is ``[3, 2, 1]``.
+    """
+    items = result(activation, cel_gen)
+    if isinstance(items, CELEvalError):
+        return items
+    if not isinstance(items, list):
+        return CELEvalError(
+            "no such overload", TypeError, (f"{type(items)} is not a list",)
+        )
+    keys = macro_map(activation, bind_variable, cel_expr, lambda activation: items)
+    if isinstance(keys, CELEvalError):
+        return keys
+    return sort_by_keys(items, cast(celpy.celtypes.ListType, keys))
+
+
+class Macro(NamedTuple):
+    """
+    A macro of the form ``member.name(variables..., expressions...)``.
+
+    The function's arguments are the activation, the names of the variables joined by ``", "``,
+    a callable for each expression, and a callable for the member.
+    """
+
+    function: Callable[..., Result]
+    variables: int = 1
+
+
+# A macro is identified by its name and its number of arguments.
+# Both runners use these functions, so a macro has one definition.
+member_macros: dict[tuple[str, int], Macro] = {
+    ("map", 2): Macro(macro_map),
+    ("map", 3): Macro(macro_map_filter),
+    ("filter", 2): Macro(macro_filter),
+    ("all", 2): Macro(macro_all),
+    ("exists", 2): Macro(macro_exists),
+    ("exists_one", 2): Macro(macro_exists_one),
+    # Two-variable comprehensions
+    ("all", 3): Macro(macro_all, variables=2),
+    ("exists", 3): Macro(macro_exists, variables=2),
+    ("exists_one", 3): Macro(macro_exists_one, variables=2),
+    ("existsOne", 3): Macro(macro_exists_one, variables=2),
+    ("transformList", 3): Macro(macro_map, variables=2),
+    ("transformList", 4): Macro(macro_map_filter, variables=2),
+    ("transformMap", 3): Macro(macro_transform_map, variables=2),
+    ("transformMap", 4): Macro(macro_transform_map_filter, variables=2),
+    ("transformMapEntry", 3): Macro(macro_transform_map_entry, variables=2),
+    ("transformMapEntry", 4): Macro(macro_transform_map_entry_filter, variables=2),
+    # Optional types. The argument of or() and orValue() is evaluated only when it is needed.
+    ("or", 1): Macro(macro_optional_or, variables=0),
+    ("orValue", 1): Macro(macro_optional_or_value, variables=0),
+    ("optMap", 2): Macro(macro_optional_map),
+    ("optFlatMap", 2): Macro(macro_optional_flat_map),
+    # Extensions to CEL...
+    ("reduce", 4): Macro(macro_reduce, variables=2),
+    ("sortBy", 2): Macro(macro_sort_by),
+}
 
 
 class TranspilerTree(lark.Tree):
@@ -3273,6 +3889,8 @@ class Phase1Transpiler(lark.visitors.Visitor_Recursive):
             func = self.activation.resolve_function(label)
         except KeyError:
             return f"CELEvalError('unbound function', KeyError, ({label!r},))"
+        if isinstance(func, type):
+            func = conversion_functions.get(func, func)
         module = {"_operator": "operator"}.get(func.__module__, func.__module__)
         return f"{module}.{func.__qualname__}"
 
@@ -3519,52 +4137,48 @@ class Phase1Transpiler(lark.visitors.Visitor_Recursive):
                 tuple[TranspilerTree, lark.Token], tree.children
             )
             exprlist = None
-        if property_name_token.value in {
-            "map",
-            "filter",
-            "all",
-            "exists",
-            "exists_one",
-            "reduce",
-            "min",
-        }:
+
+        arguments = exprlist.children if exprlist else []
+        macro = member_macros.get((property_name_token.value, len(arguments)))
+        namespace = qualified_name(member_tree)
+        function_name = f"{namespace}.{property_name_token.value}"
+        if namespace is not None and function_name in self.activation.functions:
+            template = Template("${func_name}(${exprlist})")
+            tree.transpiled = template.substitute(
+                func_name=self.func_name(function_name),
+                exprlist=exprlist.transpiled if exprlist else "",
+            )
+        elif macro is not None:
             # Macro. Defer to Phase II.
             template = Template(
                 dedent("""\
                     # member_dot_arg ${macro}:
                     ex_${n}_l = lambda activation: ${member}
-                    ex_${n}_x = lambda activation: ${expr}
-                    ex_${n} = lambda activation: celpy.evaluation.macro_${macro}(activation, '${bind_variable}', ex_${n}_x, ex_${n}_l)
+                    ${expressions}
+                    ex_${n} = lambda activation: celpy.evaluation.${function}(activation, ${arguments}, ex_${n}_l)
                     """)
             )
-            if len(tree.children) == 3:
-                # Hackery. Undo the transpiling of the identifier and extract only the name.
-                _context, bind_variable = cast(
-                    TranspilerTree, cast(TranspilerTree, tree.children[2]).children[0]
-                ).transpiled.split(".")
-            else:
-                raise CELSyntaxError(  # pragma: no cover
-                    f"no bind variable in {property_name_token.value} macro",
-                    line=tree.meta.line,
-                    column=tree.meta.column,
-                )
-
+            n = str(tree.expr_number)
+            variables = bind_variables(
+                cast(Sequence[lark.Tree], arguments[: macro.variables])
+            )
+            expressions = [
+                (f"ex_{n}_x{i or ''}", cast(TranspilerTree, argument))
+                for i, argument in enumerate(arguments[macro.variables :])
+            ]
             tree.checked_exception = (
                 template,
                 dict(  # noqa: C408
-                    n=lambda tree: str(tree.expr_number),
+                    n=lambda tree: n,
                     macro=lambda tree: property_name_token.value,
-                    member=lambda tree: (
-                        cast(TranspilerTree, tree.children[0]).transpiled
+                    function=lambda tree: macro.function.__name__,
+                    member=lambda tree: member_tree.transpiled,
+                    expressions=lambda tree: "\n".join(
+                        f"{name} = lambda activation: {argument.transpiled}"
+                        for name, argument in expressions
                     ),
-                    bind_variable=lambda tree: bind_variable,
-                    expr=lambda tree: (
-                        cast(
-                            TranspilerTree,
-                            cast(TranspilerTree, tree.children[2]).children[1],
-                        ).transpiled
-                        if len(tree.children) == 3
-                        else ""
+                    arguments=lambda tree: ", ".join(
+                        [repr(variables), *(name for name, _argument in expressions)]
                     ),
                 ),
             )
@@ -3600,6 +4214,40 @@ class Phase1Transpiler(lark.visitors.Visitor_Recursive):
             member=member.transpiled,
             expr=expr.transpiled,
         )
+
+    def member_opt_dot(self, tree: TranspilerTree) -> None:
+        """
+        member_opt_dot : member "." "?" IDENT
+        """
+        member, name = cast(tuple[TranspilerTree, lark.Token], tree.children)
+        tree.transpiled = (
+            f"{self.func_name('_?._')}({member.transpiled}, {name.value!r})"
+        )
+
+    def member_opt_index(self, tree: TranspilerTree) -> None:
+        """
+        member_opt_index : member "[" "?" expr "]"
+        """
+        member, expr = cast(tuple[TranspilerTree, TranspilerTree], tree.children)
+        tree.transpiled = (
+            f"{self.func_name('_[?_]')}({member.transpiled}, {expr.transpiled})"
+        )
+
+    def opt_expr(self, tree: TranspilerTree) -> None:
+        """
+        opt_expr       : "?" expr
+
+        This is an item of a list. The key of a map uses the expression in it.
+        """
+        expr = cast(TranspilerTree, tree.children[0])
+        tree.transpiled = f"*celpy.evaluation.optional_element({expr.transpiled})"
+
+    @staticmethod
+    def entry(key: str, value: str, optional: bool) -> str:
+        """An entry in the list that makes a map or a message."""
+        if optional:
+            return f"*celpy.evaluation.optional_entry({key}, {value})"
+        return f"({key}, {value})"
 
     def member_object(self, tree: TranspilerTree) -> None:
         """
@@ -3658,22 +4306,20 @@ class Phase1Transpiler(lark.visitors.Visitor_Recursive):
             if op == "dyn":
                 tree.transpiled = cast(TranspilerTree, tree.children[1]).transpiled
             elif op == "has":
-                # try to evaluate the exprlist expression
-                # TODO: as macro_has() would be better...
+                member, name = field_selection(cast(lark.Tree, tree.children[1]))
                 template = Template(
                     dedent("""\
                     # ident_arg has:
-                    ex_${n}_h = lambda activation: ${exprlist}
-                    ex_${n} = lambda activation: not isinstance(celpy.evaluation.result(activation, ex_${n}_h), CELEvalError)
+                    ex_${n}_h = lambda activation: ${member}
+                    ex_${n} = lambda activation: celpy.evaluation.macro_has(activation, ${name}, ex_${n}_h)
                     """)
                 )
                 tree.checked_exception = (
                     template,
                     dict(  # noqa: C408
                         n=lambda tree: str(tree.expr_number),
-                        exprlist=lambda tree: (
-                            cast(TranspilerTree, tree.children[1]).transpiled
-                        ),
+                        member=lambda tree: cast(TranspilerTree, member).transpiled,
+                        name=lambda tree: repr(name),
                     ),
                 )
                 tree.transpiled = f"ex_{tree.expr_number}(activation)"
@@ -3739,29 +4385,34 @@ class Phase1Transpiler(lark.visitors.Visitor_Recursive):
         """
         fieldinits     : IDENT ":" expr ("," IDENT ":" expr)*
         """
-        idents = [
-            cast(lark.Token, c).value
-            for c in cast(Sequence[TranspilerTree], tree.children)[::2]
-        ]
-        exprs = [
-            c.transpiled for c in cast(Sequence[TranspilerTree], tree.children)[1::2]
-        ]
-        assert len(idents) == len(exprs), "Invalid AST"
-        items = ", ".join(f"('{n}', {v})" for n, v in zip(idents, exprs))
+        fields = tree.children[::2]
+        exprs = cast(Sequence[TranspilerTree], tree.children)[1::2]
+        assert len(fields) == len(exprs), "Invalid AST"
+        items = ", ".join(
+            self.entry(repr(str(field.children[0])), expr.transpiled, optional=True)
+            if isinstance(field, lark.Tree)
+            else self.entry(repr(field.value), expr.transpiled, optional=False)
+            for field, expr in zip(fields, exprs)
+        )
         tree.transpiled = items
 
     def mapinits(self, tree: TranspilerTree) -> None:
         """
         mapinits       : expr ":" expr ("," expr ":" expr)*
         """
-        keys = [
-            c.transpiled for c in cast(Sequence[TranspilerTree], tree.children)[::2]
-        ]
-        values = [
-            c.transpiled for c in cast(Sequence[TranspilerTree], tree.children)[1::2]
-        ]
+        keys = cast(Sequence[TranspilerTree], tree.children)[::2]
+        values = cast(Sequence[TranspilerTree], tree.children)[1::2]
         assert len(keys) == len(values)
-        items = ", ".join(f"({k}, {v})" for k, v in zip(keys, values))
+        items = ", ".join(
+            self.entry(
+                cast(TranspilerTree, key.children[0]).transpiled,
+                value.transpiled,
+                optional=True,
+            )
+            if key.data == "opt_expr"
+            else self.entry(key.transpiled, value.transpiled, optional=False)
+            for key, value in zip(keys, values)
+        )
         tree.transpiled = items
 
     def literal(self, tree: TranspilerTree) -> None:
@@ -3878,7 +4529,8 @@ class Phase2Transpiler(lark.visitors.Visitor_Recursive):
 
 
 CEL_ESCAPES_PAT = re.compile(
-    "\\\\[abfnrtv\"'\\\\]|\\\\\\d{3}|\\\\x[0-9a-fA-F]{2}|\\\\u[0-9a-fA-F]{4}|\\\\U[0-9a-fA-F]{8}|."
+    r"""\\[abfnrtv"'`?\\]|\\[0-3][0-7]{2}|\\[xX][0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|\\U[0-9a-fA-F]{8}|.""",
+    re.DOTALL,
 )
 
 
@@ -3892,6 +4544,8 @@ CEL_ESCAPES = {
     "\\v": "\v",
     '\\"': '"',
     "\\'": "'",
+    "\\`": "`",
+    "\\?": "?",
     "\\\\": "\\",
 }
 
@@ -3913,7 +4567,7 @@ def celstr(token: lark.Token) -> celpy.celtypes.StringType:
         for match in (m.group() for m in match_iter):
             if len(match) == 1:
                 expanded = match
-            elif match[:2] == r"\x" or match[:2] in {r"\u", r"\U"}:
+            elif match[:2] in {r"\x", r"\X", r"\u", r"\U"}:
                 expanded = chr(int(match[2:], 16))  # noqa: FURB166
             elif match[:1] == "\\" and len(match) == 4:
                 expanded = chr(int(match[1:], 8))
@@ -3956,7 +4610,7 @@ def celbytes(token: lark.Token) -> celpy.celtypes.BytesType:
         for match in (m.group() for m in match_iter):
             if len(match) == 1:
                 yield from match.encode("utf-8")
-            elif match[:2] == r"\x" or match[:2] == r"\u":
+            elif match[:2] in {r"\x", r"\X", r"\u"}:
                 yield int(match[2:], 16)  # noqa: FURB166
             elif match[:1] == "\\" and len(match) == 4:
                 yield int(match[1:], 8)
@@ -3968,10 +4622,10 @@ def celbytes(token: lark.Token) -> celpy.celtypes.BytesType:
         # Raw; ignore ``\`` escapes
         if text[2:5] == '"""' or text[2:5] == "'''":
             # Long
-            expanded = celpy.celtypes.BytesType(ord(c) for c in text[5:-3])
+            expanded = celpy.celtypes.BytesType(text[5:-3])
         else:
             # Short
-            expanded = celpy.celtypes.BytesType(ord(c) for c in text[3:-1])
+            expanded = celpy.celtypes.BytesType(text[3:-1])
     elif text[:1].lower() == "b":
         # Cooked; expand ``\`` escapes
         if text[1:4] == '"""' or text[1:4] == "'''":

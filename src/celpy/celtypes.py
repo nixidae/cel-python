@@ -191,8 +191,8 @@ import logging
 import operator
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from functools import reduce, wraps
-from math import copysign, fsum, inf, isnan, nan, trunc
+from functools import wraps
+from math import copysign, inf, isnan, nan, trunc
 from typing import (
     Any,
     ClassVar,
@@ -221,6 +221,7 @@ Value = Union[
     "StringType",
     "TimestampType",
     "UintType",
+    "OptionalType",
 ]
 
 # The domain of types used to build Annotations.
@@ -255,14 +256,17 @@ _COMPARISON_OPERATORS: dict[str, Callable[[Any, Any], Any]] = {
 
 def type_matched(method: Callable[[Any, Any], Any]) -> Callable[[Any, Any], Any]:
     """
-    Decorates a method to assure the "other" value has the same type.
+    Decorates a comparison method to handle an "other" value of a different type.
 
-    IntType, UintType, and DoubleType are excepted: the CEL spec requires the
+    IntType, UintType, and DoubleType are compared by value: the CEL spec requires the
     six comparison operators (but not arithmetic) to work across them in
     any operand order. See the "Numeric Values" section of
     https://github.com/google/cel-spec/blob/master/doc/langdef.md, and Issue
     #114. BoolType subclasses int but is a distinct CEL type, so it is not
     part of the exception.
+
+    Values of any other two types are not equal, and have no order.
+    See the "Equality" section of the same document.
     """
 
     @wraps(method)
@@ -272,15 +276,17 @@ def type_matched(method: Callable[[Any, Any], Any]) -> Callable[[Any, Any], Any]
         if isinstance(self, (IntType, UintType, DoubleType)) and isinstance(
             other, (IntType, UintType, DoubleType)
         ):
-            # Unwrap to the natural Python type, never int -> float: the native
-            # mixed comparison is exact where a cast loses precision past 2**53.
-            self_value: int | float = (
-                float(self) if isinstance(self, DoubleType) else int(self)
+            # A comparison with a double is a comparison of doubles, so it loses the precision
+            # of an integer past 2**53. See the "lossy_double" conformance tests.
+            # The native mixed comparison is exact.
+            natural = (
+                float
+                if isinstance(self, DoubleType) or isinstance(other, DoubleType)
+                else int
             )
-            other_value: int | float = (
-                float(other) if isinstance(other, DoubleType) else int(other)
-            )
-            return _COMPARISON_OPERATORS[method.__name__](self_value, other_value)
+            return _COMPARISON_OPERATORS[method.__name__](natural(self), natural(other))
+        if method.__name__ in {"__eq__", "__ne__"}:
+            return method.__name__ == "__ne__"
         raise TypeError(
             f"no such overload: {self!r} {type(self)} != {other!r} {type(other)}"
         )
@@ -426,6 +432,11 @@ class BoolType(int):
     Native Python permits all unary operators to work on ``bool`` objects.
 
     For CEL, we need to prevent the CEL expression ``-false`` from working.
+
+    A ``bool`` is not a number, so it is never equal to one.
+
+    >>> BoolType(True) == IntType(1)
+    False
     """
 
     def __new__(cls: type["BoolType"], source: Any) -> "BoolType":  # noqa: PYI034
@@ -452,6 +463,30 @@ class BoolType(int):
 
     def __neg__(self) -> NoReturn:
         raise TypeError("no such overload")
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, (IntType, UintType, DoubleType)):
+            return False
+        return super().__eq__(other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
+
+    @type_matched
+    def __lt__(self, other: Any) -> bool:
+        return super().__lt__(other)
+
+    @type_matched
+    def __le__(self, other: Any) -> bool:
+        return super().__le__(other)
+
+    @type_matched
+    def __gt__(self, other: Any) -> bool:
+        return super().__gt__(other)
+
+    @type_matched
+    def __ge__(self, other: Any) -> bool:
+        return super().__ge__(other)
 
     def __hash__(self) -> int:
         return super().__hash__()
@@ -562,6 +597,22 @@ class DoubleType(float):
     @type_matched
     def __ne__(self, other: object) -> bool:
         return super().__ne__(other)
+
+    @type_matched
+    def __lt__(self, other: Any) -> bool:
+        return super().__lt__(other)
+
+    @type_matched
+    def __le__(self, other: Any) -> bool:
+        return super().__le__(other)
+
+    @type_matched
+    def __gt__(self, other: Any) -> bool:
+        return super().__gt__(other)
+
+    @type_matched
+    def __ge__(self, other: Any) -> bool:
+        return super().__ge__(other)
 
     def __hash__(self) -> int:
         return super().__hash__()
@@ -867,6 +918,22 @@ class UintType(int):
     def __ne__(self, other: object) -> bool:
         return super().__ne__(other)
 
+    @type_matched
+    def __lt__(self, other: Any) -> bool:
+        return super().__lt__(other)
+
+    @type_matched
+    def __le__(self, other: Any) -> bool:
+        return super().__le__(other)
+
+    @type_matched
+    def __gt__(self, other: Any) -> bool:
+        return super().__gt__(other)
+
+    @type_matched
+    def __ge__(self, other: Any) -> bool:
+        return super().__ge__(other)
+
     def __hash__(self) -> int:
         return super().__hash__()
 
@@ -877,12 +944,8 @@ class ListType(list[Value]):
 
     For CEL, we prevent list comparison operators from working.
 
-    We provide an :py:meth:`__eq__` and :py:meth:`__ne__` that
-    gracefully ignore type mismatch problems, calling them not equal.
-
-    See https://github.com/google/cel-spec/issues/127
-
-    An implied logical And means a singleton behaves in a distinct way from a non-singleton list.
+    A list is equal to a list of the same length with equal items, and to nothing else.
+    See https://github.com/google/cel-spec/blob/master/doc/langdef.md#equality
     """
 
     def __repr__(self) -> str:
@@ -901,45 +964,14 @@ class ListType(list[Value]):
         raise TypeError("no such overload")
 
     def __eq__(self, other: object) -> bool:
-        if other is None:
+        if not isinstance(other, list):
             return False
-
-        if not isinstance(other, (list, ListType)):
-            raise TypeError(f"no such overload: ListType == {type(other)}")
-
-        def equal(s: Any, o: Any) -> Value:
-            try:
-                return BoolType(s == o)
-            except TypeError as ex:
-                return cast(BoolType, ex)  # Instead of Union[BoolType, TypeError]
-
-        result_value = len(self) == len(other) and reduce(
-            logical_and,  # type: ignore [arg-type]
-            (equal(item_s, item_o) for item_s, item_o in zip(self, other)),
-            BoolType(True),
+        return len(self) == len(other) and all(
+            item_s == item_o for item_s, item_o in zip(self, other)
         )
-        if isinstance(result_value, TypeError):
-            raise result_value
-        return bool(result_value)
 
     def __ne__(self, other: object) -> bool:
-        if not isinstance(other, (list, ListType)):
-            raise TypeError(f"no such overload: ListType != {type(other)}")
-
-        def not_equal(s: Any, o: Any) -> Value:
-            try:
-                return BoolType(s != o)
-            except TypeError as ex:
-                return cast(BoolType, ex)  # Instead of Union[BoolType, TypeError]
-
-        result_value = len(self) != len(other) or reduce(
-            logical_or,  # type: ignore [arg-type]
-            (not_equal(item_s, item_o) for item_s, item_o in zip(self, other)),
-            BoolType(False),
-        )
-        if isinstance(result_value, TypeError):
-            raise result_value
-        return bool(result_value)
+        return not self == other
 
     def contains(self, item: Value) -> BoolType:
         return BoolType(item in self)
@@ -958,12 +990,8 @@ class MapType(dict[Value, Value]):
     CEL prevents mapping updates and has a limited domain of key types.
         int, uint, bool, or string keys
 
-    We provide an :py:meth:`__eq__` and :py:meth:`__ne__` that
-    gracefully ignore type mismatch problems for the values, calling them not equal.
-
-    See https://github.com/google/cel-spec/issues/127
-
-    An implied logical And means a singleton behaves in a distinct way from a non-singleton mapping.
+    A map is equal to a map with equal keys that have equal values, and to nothing else.
+    See https://github.com/google/cel-spec/blob/master/doc/langdef.md#equality
     """
 
     def __init__(self, items: BaseMapTypes = None) -> None:
@@ -973,6 +1001,8 @@ class MapType(dict[Value, Value]):
         elif isinstance(items, Sequence):
             # Must Be Unique
             for name, value in items:
+                if not MapType.valid_key_type(name) or isinstance(name, DoubleType):
+                    raise TypeError(f"unsupported key type: {type(name)}")
                 if name in self:
                     raise ValueError(f"Duplicate key {name!r}")
                 self[name] = value
@@ -991,56 +1021,14 @@ class MapType(dict[Value, Value]):
         return super().__getitem__(key)
 
     def __eq__(self, other: object) -> bool:
-        if other is None:
+        if not isinstance(other, Mapping):
             return False
-
-        if not isinstance(other, (Mapping, MapType)):
-            raise TypeError(f"no such overload: MapType == {type(other)}")
-
-        def equal(s: Any, o: Any) -> BoolType:
-            try:
-                return BoolType(s == o)
-            except TypeError as ex:
-                return cast(BoolType, ex)  # Instead of Union[BoolType, TypeError]
-
-        keys_s = self.keys()
-        keys_o = other.keys()
-        result_value = keys_s == keys_o and reduce(
-            logical_and,  # type: ignore [arg-type]
-            (equal(self[k], other[k]) for k in keys_s),
-            BoolType(True),
+        return self.keys() == other.keys() and all(
+            self[key] == other[key] for key in self
         )
-        if isinstance(result_value, TypeError):
-            raise result_value
-        return bool(result_value)
 
     def __ne__(self, other: object) -> bool:
-        if not isinstance(other, (Mapping, MapType)):
-            raise TypeError(f"no such overload: MapType != {type(other)}")
-
-        # Singleton special case, may return no-such overload.
-        if len(self) == 1 and len(other) == 1 and self.keys() == other.keys():
-            k = next(iter(self.keys()))
-            return cast(
-                bool, self[k] != other[k]
-            )  # Instead of Union[BoolType, TypeError]
-
-        def not_equal(s: Any, o: Any) -> BoolType:
-            try:
-                return BoolType(s != o)
-            except TypeError as ex:
-                return cast(BoolType, ex)  # Instead of Union[BoolType, TypeError]
-
-        keys_s = self.keys()
-        keys_o = other.keys()
-        result_value = keys_s != keys_o or reduce(
-            logical_or,  # type: ignore [arg-type]
-            (not_equal(self[k], other[k]) for k in keys_s),
-            BoolType(False),
-        )
-        if isinstance(result_value, TypeError):
-            raise result_value
-        return bool(result_value)
+        return not self == other
 
     def get(self, key: Any, default: Any | None = None) -> Value:
         """There is no default provision in CEL, that's a Python feature."""
@@ -1055,8 +1043,14 @@ class MapType(dict[Value, Value]):
 
     @staticmethod
     def valid_key_type(key: Any) -> bool:
-        """Valid CEL key types. Plus native str for tokens in the source when evaluating ``e.f``"""
-        return isinstance(key, (IntType, UintType, BoolType, StringType, str))
+        """
+        Valid types for a lookup. Plus native str for tokens in the source when evaluating ``e.f``.
+
+        A double is not the type of a key, but it finds the int or uint key of the same value.
+        """
+        return isinstance(
+            key, (IntType, UintType, DoubleType, BoolType, StringType, str)
+        )
 
     def contains(self, item: Value) -> BoolType:
         return BoolType(item in self)
@@ -1108,6 +1102,16 @@ class StringType(str):
         return BoolType(cast(StringType, item) in self)
 
 
+def fraction_text(nanos: int) -> str:
+    """
+    The fraction of a second, without zeros at the end.
+
+    >>> [fraction_text(n) for n in (0, 500_000_000, 1)]
+    ['', '.5', '.000000001']
+    """
+    return f".{nanos:09}".rstrip("0") if nanos else ""
+
+
 class TimestampType(datetime.datetime):
     """
     Implements google.protobuf.Timestamp
@@ -1137,6 +1141,16 @@ class TimestampType(datetime.datetime):
         >>> str(t)
         '2009-02-13T23:31:30Z'
 
+    :strong:`Nanoseconds`
+
+    A ``datetime`` has microseconds. The ``nanosecond`` attribute has the rest, from 0 to 999.
+
+    ::
+
+        >>> t = TimestampType("2009-02-13T23:31:30.123456789Z")
+        >>> t.microsecond, t.nanosecond
+        (123456, 789)
+
     :strong:`Timezones`
 
     Timezones are expressed in the following grammar:
@@ -1165,6 +1179,8 @@ class TimestampType(datetime.datetime):
 
     TZ_ALIASES: ClassVar[dict[str, str]] = {}
 
+    nanosecond: int = 0
+
     def __new__(  # noqa: PYI034
         cls: type["TimestampType"],
         source: int | str | datetime.datetime,
@@ -1173,7 +1189,7 @@ class TimestampType(datetime.datetime):
     ) -> "TimestampType":
         if isinstance(source, datetime.datetime):
             # Wrap a datetime.datetime
-            return super().__new__(
+            ts = super().__new__(
                 cls,
                 year=source.year,
                 month=source.month,
@@ -1184,10 +1200,17 @@ class TimestampType(datetime.datetime):
                 microsecond=source.microsecond,
                 tzinfo=source.tzinfo or datetime.timezone.utc,
             )
+            ts.nanosecond = getattr(source, "nanosecond", 0)
+            return ts
+
+        elif isinstance(source, IntType) and not args and not kwargs:
+            # Seconds since 1970.
+            epoch = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+            return cls(epoch + datetime.timedelta(seconds=source))
 
         elif isinstance(source, int) and len(args) >= 2:
             # Wrap a sequence of integers that datetime.datetime might accept.
-            ts: TimestampType = super().__new__(cls, source, *args, **kwargs)
+            ts = super().__new__(cls, source, *args, **kwargs)
             if not ts.tzinfo:
                 ts = ts.replace(tzinfo=datetime.timezone.utc)
             return ts
@@ -1195,7 +1218,7 @@ class TimestampType(datetime.datetime):
         elif isinstance(source, str):
             # Use ``pendulum`` to try a variety of text formats.
             parsed_datetime = cast(datetime.datetime, pendulum.parse(source))
-            return super().__new__(
+            ts = super().__new__(
                 cls,
                 year=parsed_datetime.year,
                 month=parsed_datetime.month,
@@ -1206,6 +1229,9 @@ class TimestampType(datetime.datetime):
                 microsecond=parsed_datetime.microsecond,
                 tzinfo=parsed_datetime.tzinfo,
             )
+            if fraction := re.search(r":\d\d[.,]\d{6}(\d{1,3})", source):
+                ts.nanosecond = int(fraction.group(1).ljust(3, "0"))
+            return ts
 
         else:
             raise TypeError(f"Cannot create {cls} from {source!r}")
@@ -1214,24 +1240,57 @@ class TimestampType(datetime.datetime):
         return f"{self.__class__.__name__}({str(self)!r})"
 
     def __str__(self) -> str:
-        text = self.strftime("%Y-%m-%dT%H:%M:%S%z")
+        # Not ``%Y``: it does not pad a year before 1000 on every platform.
+        fraction = fraction_text(self.microsecond * 1000 + self.nanosecond)
+        text = f"{self.year:04}{self.strftime('-%m-%dT%H:%M:%S')}{fraction}{self.strftime('%z')}"
         if text.endswith("+0000"):
             return f"{text[:-5]}Z"
         return f"{text[:-2]}:{text[-2:]}"
 
     def __add__(self, other: Any) -> "TimestampType":
         """Timestamp + Duration -> Timestamp"""
-        result_value = super().__add__(other)
-        if result_value == NotImplemented:
+        if not isinstance(other, datetime.timedelta):
             return NotImplemented
-        return TimestampType(result_value)
+        carry, nanosecond = divmod(
+            self.nanosecond + getattr(other, "nanosecond", 0), 1000
+        )
+        shift = datetime.timedelta(
+            other.days, other.seconds, other.microseconds + carry
+        )
+        ts = TimestampType(super().__add__(shift))
+        ts.nanosecond = nanosecond
+        return ts
 
-    def __radd__(self, other: Any) -> "TimestampType":
-        """Duration + Timestamp -> Timestamp"""
-        result_value = super().__radd__(other)
-        if result_value == NotImplemented:
-            return NotImplemented
-        return TimestampType(result_value)
+    __radd__ = __add__
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, datetime.datetime):
+            return False
+        return super().__eq__(other) and self.nanosecond == getattr(
+            other, "nanosecond", 0
+        )
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
+
+    def __hash__(self) -> int:
+        return super().__hash__() ^ self.nanosecond
+
+    def __lt__(self, other: datetime.date) -> bool:
+        if isinstance(other, datetime.datetime) and super().__eq__(other):
+            return self.nanosecond < getattr(other, "nanosecond", 0)
+        return super().__lt__(cast(datetime.datetime, other))
+
+    def __le__(self, other: datetime.date) -> bool:
+        return self < other or self == other
+
+    def __gt__(self, other: datetime.date) -> bool:
+        if isinstance(other, datetime.datetime) and super().__eq__(other):
+            return self.nanosecond > getattr(other, "nanosecond", 0)
+        return super().__gt__(cast(datetime.datetime, other))
+
+    def __ge__(self, other: datetime.date) -> bool:
+        return self > other or self == other
 
     # For more information, check the typeshed definition
     # https://github.com/python/typeshed/blob/master/stdlib/2and3/datetime.pyi
@@ -1245,12 +1304,15 @@ class TimestampType(datetime.datetime):
     def __sub__(
         self, other: Union["TimestampType", "DurationType"]
     ) -> Union["TimestampType", "DurationType"]:
-        result_value = super().__sub__(other)
-        if result_value == NotImplemented:
-            return cast(DurationType, result_value)
-        if isinstance(result_value, datetime.timedelta):
-            return DurationType(result_value)
-        return TimestampType(result_value)
+        if isinstance(other, datetime.timedelta):
+            return self + -DurationType(other)
+        if not isinstance(other, datetime.datetime):
+            return NotImplemented
+        return DurationType.from_nanoseconds(
+            DurationType(super().__sub__(other)).nanoseconds()
+            + self.nanosecond
+            - getattr(other, "nanosecond", 0)
+        )
 
     @classmethod
     def tz_name_lookup(cls, tz_name: str) -> datetime.tzinfo | None:
@@ -1365,22 +1427,32 @@ class DurationType(datetime.timedelta):
 
         [-+]?([0-9]*(\\.[0-9]*)?[a-z]+)+
 
+    A ``timedelta`` has microseconds. The ``nanosecond`` attribute has the rest, from 0 to 999.
+
+    >>> DurationType("-1.5s")
+    DurationType('-1.5s')
+    >>> DurationType("1h1ns").nanoseconds()
+    3600000000001
     """
 
     MaxSeconds = 315576000000
     MinSeconds = -315576000000
     NanosecondsPerSecond = 1000000000
 
-    scale: dict[str, float] = {  # noqa: RUF012
-        "ns": 1e-9,
-        "us": 1e-6,
-        "µs": 1e-6,
-        "ms": 1e-3,
-        "s": 1.0,
-        "m": 60.0,
-        "h": 60.0 * 60.0,
-        "d": 24.0 * 60.0 * 60.0,
+    # Nanoseconds in each unit. A microsecond may have U+00B5 (micro sign) or U+03BC (Greek letter mu).
+    scale: dict[str, int] = {  # noqa: RUF012
+        "ns": 1,
+        "us": 1000,
+        "\u00b5s": 1000,
+        "\u03bcs": 1000,
+        "ms": 1000**2,
+        "s": 1000**3,
+        "m": 60 * 1000**3,
+        "h": 60 * 60 * 1000**3,
+        "d": 24 * 60 * 60 * 1000**3,
     }
+
+    nanosecond: int = 0
 
     def __new__(  # noqa: PYI034
         cls: type["DurationType"], seconds: Any, nanos: int = 0, **kwargs: Any
@@ -1388,16 +1460,18 @@ class DurationType(datetime.timedelta):
         if isinstance(seconds, datetime.timedelta):
             if not (cls.MinSeconds <= seconds.total_seconds() <= cls.MaxSeconds):
                 raise ValueError("range error: {seconds}")
-            return super().__new__(
+            duration = super().__new__(
                 cls,
                 days=seconds.days,
                 seconds=seconds.seconds,
                 microseconds=seconds.microseconds,
             )
+            duration.nanosecond = getattr(seconds, "nanosecond", 0)
+            return duration
         elif isinstance(seconds, int):
             if not (cls.MinSeconds <= seconds <= cls.MaxSeconds):
                 raise ValueError("range error: {seconds}")
-            return super().__new__(cls, seconds=seconds, microseconds=nanos // 1000)
+            return cls.from_nanoseconds(seconds * cls.NanosecondsPerSecond + nanos)
         elif isinstance(seconds, str):
             valid_units = sorted(cls.scale.keys(), key=len, reverse=True)
             units_pattern = r"(?:" + r"|".join(map(re.escape, valid_units)) + r")"
@@ -1408,31 +1482,21 @@ class DurationType(datetime.timedelta):
             if not duration_match:
                 raise ValueError(f"Invalid duration {seconds!r}")
 
-            # Consume the sign.
-            sign: float
-            if seconds.startswith("+"):
-                seconds = seconds[1:]
-                sign = +1
-            elif seconds.startswith("-"):
-                seconds = seconds[1:]
-                sign = -1
-            else:
-                sign = +1
-
-            # Sum the remaining time components: number * unit
-            try:
-                seconds = sign * fsum(
-                    map(  # noqa: C417
-                        lambda n_u: float(n_u.group(1)) * cls.scale[n_u.group(3)],
-                        re.finditer(rf"([0-9]*(\.[0-9]*)?)({units_pattern})", seconds),
-                    )
-                )
-            except KeyError:  # pragma: no cover
-                raise ValueError(f"Invalid duration {seconds!r}")
-
-            if not (cls.MinSeconds <= seconds <= cls.MaxSeconds):
-                raise ValueError("range error: {seconds}")
-            return super().__new__(cls, seconds=seconds)
+            # Sum the time components: number * unit. A part of a nanosecond is dropped.
+            total = 0
+            for component in re.finditer(
+                rf"([0-9]*)(?:\.([0-9]*))?({units_pattern})", seconds
+            ):
+                whole, fraction, unit = component.groups(default="")
+                if not whole and not fraction:
+                    raise ValueError(f"Invalid duration {seconds!r}")
+                total += int(whole + fraction) * cls.scale[unit] // 10 ** len(fraction)
+            duration = cls.from_nanoseconds(
+                -total if seconds.startswith("-") else total
+            )
+            if not (cls.MinSeconds <= duration.total_seconds() <= cls.MaxSeconds):
+                raise ValueError(f"range error: {seconds}")
+            return duration
         else:
             raise TypeError(f"Invalid initial value type: {type(seconds)}")
 
@@ -1440,52 +1504,100 @@ class DurationType(datetime.timedelta):
         return f"{self.__class__.__name__}({str(self)!r})"
 
     def __str__(self) -> str:
-        return "{0}s".format(int(self.total_seconds()))  # noqa: UP030,UP032
+        seconds, nanos = divmod(abs(self.nanoseconds()), self.NanosecondsPerSecond)
+        sign = "-" if self.nanoseconds() < 0 else ""
+        return f"{sign}{seconds}{fraction_text(nanos)}s"
+
+    @classmethod
+    def from_nanoseconds(cls, nanoseconds: int) -> "DurationType":
+        microseconds, nanosecond = divmod(nanoseconds, 1000)
+        duration = super().__new__(cls, microseconds=microseconds)
+        duration.nanosecond = nanosecond
+        return duration
+
+    def nanoseconds(self) -> int:
+        """The whole duration in nanoseconds."""
+        seconds = self.days * 24 * 60 * 60 + self.seconds
+        return (seconds * 1000**2 + self.microseconds) * 1000 + self.nanosecond
+
+    def whole(self, unit: str) -> "IntType":
+        """The number of whole units, rounded toward zero."""
+        nanoseconds = self.nanoseconds()
+        number = abs(nanoseconds) // self.scale[unit]
+        return IntType(-number if nanoseconds < 0 else number)
+
+    def __neg__(self) -> "DurationType":
+        return DurationType.from_nanoseconds(-self.nanoseconds())
 
     def __add__(self, other: Any) -> "DurationType":
         """
-        This doesn't need to handle the rich variety of TimestampType overloadds.
-        This class only needs to handle results of duration + duration.
-        A duration + timestamp is not implemented by the timedelta superclass;
-        it is handled by the datetime superclass that implementes timestamp + duration.
+        This only needs to handle duration + duration.
+        TimestampType handles duration + timestamp.
         """
-        result_value = super().__add__(other)
-        if result_value == NotImplemented:
-            return cast(DurationType, result_value)
-        # This is handled by TimestampType; this is here for completeness, but isn't used.
-        if isinstance(result_value, (datetime.datetime, TimestampType)):
-            return TimestampType(result_value)  # pragma: no cover
-        return DurationType(result_value)
+        if not isinstance(other, datetime.timedelta):
+            return NotImplemented
+        return DurationType(
+            DurationType.from_nanoseconds(
+                self.nanoseconds() + DurationType(other).nanoseconds()
+            )
+        )
 
-    def __radd__(self, other: Any) -> "DurationType":  # pragma: no cover
-        """
-        This doesn't need to handle the rich variety of TimestampType overloadds.
+    __radd__ = __add__
 
-        Most cases are handled by TimeStamp.
-        """
-        result_value = super().__radd__(other)
-        if result_value == NotImplemented:
-            return cast(DurationType, result_value)
-        # This is handled by TimestampType; this is here for completeness, but isn't used.
-        if isinstance(result_value, (datetime.datetime, TimestampType)):
-            return TimestampType(result_value)
-        return DurationType(result_value)
+    def __sub__(self, other: Any) -> "DurationType":
+        if not isinstance(other, datetime.timedelta):
+            return NotImplemented
+        return self + -DurationType(other)
+
+    def __rsub__(self, other: Any) -> "DurationType":
+        if not isinstance(other, datetime.timedelta):
+            return NotImplemented
+        return DurationType(other) - self
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, datetime.timedelta):
+            return False
+        return super().__eq__(other) and self.nanosecond == getattr(
+            other, "nanosecond", 0
+        )
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
+
+    def __hash__(self) -> int:
+        return super().__hash__() ^ self.nanosecond
+
+    def __lt__(self, other: datetime.timedelta) -> bool:
+        if not isinstance(other, datetime.timedelta):
+            return NotImplemented
+        return self.nanoseconds() < DurationType(other).nanoseconds()
+
+    def __le__(self, other: datetime.timedelta) -> bool:
+        return self < other or self == other
+
+    def __gt__(self, other: datetime.timedelta) -> bool:
+        if not isinstance(other, datetime.timedelta):
+            return NotImplemented
+        return self.nanoseconds() > DurationType(other).nanoseconds()
+
+    def __ge__(self, other: datetime.timedelta) -> bool:
+        return self > other or self == other
 
     def getHours(self, tz_name: str | None = None) -> IntType:
         assert tz_name is None
-        return IntType(int(self.total_seconds() / 60 / 60))
+        return self.whole("h")
 
     def getMilliseconds(self, tz_name: str | None = None) -> IntType:
         assert tz_name is None
-        return IntType(int(self.total_seconds() * 1000))
+        return self.whole("ms")
 
     def getMinutes(self, tz_name: str | None = None) -> IntType:
         assert tz_name is None
-        return IntType(int(self.total_seconds() / 60))
+        return self.whole("m")
 
     def getSeconds(self, tz_name: str | None = None) -> IntType:
         assert tz_name is None
-        return IntType(int(self.total_seconds()))
+        return self.whole("s")
 
 
 class FunctionType:
@@ -1510,6 +1622,125 @@ class FunctionType:
 
     def __call__(self, *args: Value, **kwargs: Value) -> Value:
         raise NotImplementedError
+
+
+class OptionalType:
+    """
+    A value that may be absent: ``optional.of(x)`` is ``OptionalType(x)``, ``optional.none()`` is ``OptionalType()``.
+
+    See https://pkg.go.dev/github.com/google/cel-go/cel#OptionalTypes
+
+    >>> OptionalType(IntType(42)).value()
+    IntType(42)
+    >>> OptionalType().has_value()
+    False
+
+    An optional of ``null`` has a value.
+
+    >>> OptionalType(None).has_value()
+    True
+
+    A selection or an index applies to the value, and the result is optional again.
+
+    >>> name = OptionalType(MapType({StringType("name"): IntType(42)}))
+    >>> name.get("name")
+    OptionalType(IntType(42))
+    >>> name.get("missing").get("name")
+    OptionalType()
+    """
+
+    def __init__(self, *value: Value) -> None:
+        if len(value) > 1:
+            raise TypeError(f"an optional has one value, not {len(value)}")
+        self._value = value
+
+    def has_value(self) -> bool:
+        return bool(self._value)
+
+    def value(self) -> Value:
+        if not self._value:
+            raise ValueError("optional.none() dereference")
+        return self._value[0]
+
+    def get(self, key: Any) -> "OptionalType":
+        """The item for a key or an index of the value. It is absent when either of them is."""
+        return optional_item(self, key)
+
+    __getitem__ = get
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, OptionalType):
+            return False
+        if not self._value or not other._value:
+            return self._value == other._value
+        return bool(self._value[0] == other._value[0])
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
+
+    def __hash__(self) -> int:
+        return hash(self._value)
+
+    def __repr__(self) -> str:
+        value = ", ".join(repr(value) for value in self._value)
+        return f"{self.__class__.__name__}({value})"
+
+
+def optional_item(container: Value, key: Any) -> OptionalType:
+    """
+    The value of ``container[?key]`` and of ``container.?key``.
+
+    A value that has no items is an error, and so is a key of the wrong type.
+
+    >>> items = ListType([StringType("a")])
+    >>> optional_item(items, IntType(0))
+    OptionalType(StringType('a'))
+    >>> optional_item(items, IntType(1))
+    OptionalType()
+    """
+    if isinstance(container, OptionalType):
+        return (
+            optional_item(container.value(), key)
+            if container.has_value()
+            else container
+        )
+    if isinstance(container, MapType):
+        if not MapType.valid_key_type(key):
+            raise TypeError(f"unsupported key type: {type(key)}")
+        return OptionalType(container[key]) if key in container else OptionalType()
+    if isinstance(container, ListType):
+        if not isinstance(key, (IntType, UintType, DoubleType)):
+            raise TypeError(f"unsupported index type {type(key)} in list")
+        if isinstance(key, DoubleType) and not key.is_integer():
+            raise TypeError(f"unsupported index value {key} in list")
+        index = int(key)
+        return (
+            OptionalType(container[index])
+            if 0 <= index < len(container)
+            else OptionalType()
+        )
+    raise TypeError(f"no such overload: {type(container)} has no items")
+
+
+def is_zero_value(value: Value) -> bool:
+    """
+    Is this the zero value of its type?
+
+    >>> is_zero_value(StringType(""))
+    True
+    >>> is_zero_value(TimestampType("1970-01-01T00:00:00Z"))
+    False
+    >>> is_zero_value(TimestampType("0001-01-01T00:00:00Z"))
+    True
+    """
+    if isinstance(value, TimestampType):
+        return value == TimestampType(1, 1, 1)
+    if value is None:
+        return True
+    return (
+        isinstance(value, (int, float, str, bytes, list, dict, datetime.timedelta))
+        and not value
+    )
 
 
 class PackageType(MapType):

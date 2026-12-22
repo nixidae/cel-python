@@ -26,7 +26,6 @@ Scenario: exists/list_elem_type_shortcircuit
     When CEL expression "[1, 'foo', 3].exists(e, e != '1')" is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: exists/list_elem_type_exhaustive
           Exists filter is never true, but heterogenous equality ensure the
           result is false.
@@ -60,7 +59,6 @@ Scenario: exists/map_key_type_shortcircuit
     When CEL expression "{'key':1, 1:21}.exists(k, k != 2)" is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: exists/map_key_type_exhaustive
           Exists filter is never true, but heterogeneous equality ensures the
           result is false.

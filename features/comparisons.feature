@@ -234,7 +234,6 @@ Scenario: eq_literal/eq_map_null
     When CEL expression "{'k': null} == {'k': null}" is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: eq_literal/not_eq_map_null
 
     When CEL expression "{'k': 1, 'j': 2} == {'k': 1, 'j': null}" is evaluated
@@ -292,7 +291,6 @@ Scenario: eq_literal/eq_list_elem_mixed_types
     When CEL expression '[1] == [1.0]' is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: eq_literal/eq_map_value_mixed_types
 
     When CEL expression "{'k':'v', 1:1} == {'k':'v', 1:'v1'}" is evaluated
@@ -314,7 +312,6 @@ Scenario: eq_literal/not_eq_dyn_bytes_null
     When CEL expression "dyn(b'') == null" is evaluated
     Then value is celpy.celtypes.BoolType(source=False)
 
-@wip
 Scenario: eq_literal/not_eq_dyn_double_null
 
     When CEL expression 'dyn(2.1) == null' is evaluated
@@ -325,7 +322,6 @@ Scenario: eq_literal/not_eq_dyn_duration_null
     When CEL expression "dyn(duration('0s')) == null" is evaluated
     Then value is celpy.celtypes.BoolType(source=False)
 
-@wip
 Scenario: eq_literal/not_eq_dyn_int_null
 
     When CEL expression 'dyn(1) == null' is evaluated
@@ -358,13 +354,11 @@ Scenario: eq_literal/not_eq_dyn_string_null
     When CEL expression "dyn('') == null" is evaluated
     Then value is celpy.celtypes.BoolType(source=False)
 
-@wip
 Scenario: eq_literal/not_eq_dyn_timestamp_null
 
     When CEL expression 'dyn(timestamp(0)) == null' is evaluated
     Then value is celpy.celtypes.BoolType(source=False)
 
-@wip
 Scenario: eq_literal/not_eq_list_elem_null
 
     When CEL expression '[1, 2, null] == [1, null, 3]' is evaluated
@@ -1064,7 +1058,6 @@ Scenario: ne_literal/ne_proto_nan_not_equal
     When CEL expression "TestAllTypes{single_double: double('NaN')} != TestAllTypes{single_double: double('NaN')}" is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: ne_literal/ne_proto_different_types
           At runtime, comparing differently typed messages is false.
 
@@ -1314,7 +1307,6 @@ Scenario: lt_literal/lt_dyn_small_int_uint
     When CEL expression 'dyn(-1) < 0u' is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: lt_literal/not_lt_dyn_int_big_lossy_double
 
     When CEL expression 'dyn(9223372036854775807) < 9223372036854775808.0' is evaluated
@@ -1590,7 +1582,6 @@ Scenario: gt_literal/gt_dyn_big_double_uint
     When CEL expression 'dyn(18446744073709553665.0) > 18446744073709551615u' is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: gt_literal/not_gt_dyn_big_double_int
 
     When CEL expression 'dyn(9223372036854775808.0) > 9223372036854775807' is evaluated
@@ -1846,7 +1837,6 @@ Scenario: lte_literal/not_lte_dyn_big_double_uint
     When CEL expression 'dyn(18446744073709553665.0) <= 18446744073709551615u' is evaluated
     Then value is celpy.celtypes.BoolType(source=False)
 
-@wip
 Scenario: lte_literal/lte_dyn_big_double_int
 
     When CEL expression 'dyn(9223372036854775808.0) <= 9223372036854775807' is evaluated
@@ -2070,7 +2060,6 @@ Scenario: gte_literal/not_gte_dyn_small_int_uint
     When CEL expression 'dyn(-1) >= 0u' is evaluated
     Then value is celpy.celtypes.BoolType(source=False)
 
-@wip
 Scenario: gte_literal/gte_dyn_int_big_lossy_double
 
     When CEL expression 'dyn(9223372036854775807) >= 9223372036854775808.0' is evaluated
@@ -2154,7 +2143,6 @@ Scenario: in_list_literal/elem_in_mixed_type_list
     When CEL expression "'elem' in [1, 'elem', 2]" is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: in_list_literal/elem_in_mixed_type_list_cross_type
           Set membership tests should return false due to the introduction of
           heterogeneous-equality. Set membership via 'in' is equivalent to the
@@ -2188,7 +2176,6 @@ Scenario: in_map_literal/key_in_mixed_key_type_map
     When CEL expression "'key' in {3:3.0, 'key':2u}" is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: in_map_literal/key_in_mixed_key_type_map_cross_type
 
     When CEL expression "'key' in {1u:'str', 2:b'bytes'}" is evaluated
