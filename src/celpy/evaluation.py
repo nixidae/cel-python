@@ -1334,6 +1334,37 @@ class Activation:
         )
 
 
+def qualified_name(tree: lark.Tree) -> str | None:
+    """
+    The dotted name a ``member`` tree spells, or ``None`` when the tree is anything else.
+
+    A function name may be qualified. ``sets.contains(a, b)`` calls the function ``sets.contains``;
+    it does not call ``contains`` on a value named ``sets``.
+    Both are a ``member_dot_arg``, so this name decides which one it is.
+
+    >>> parser = celpy.CELParser()
+    >>> qualified_name(parser.parse("a.b"))
+    'a.b'
+    >>> qualified_name(parser.parse("a[0].b")) is None
+    True
+    """
+    names: list[str] = []
+    while True:
+        if tree.data == "member_dot":
+            names.append(cast(lark.Token, tree.children[1]).value)
+        elif tree.data == "ident":
+            names.append(cast(lark.Token, tree.children[0]).value)
+            return ".".join(reversed(names))
+        elif len(tree.children) != 1 or tree.data in {
+            "literal",
+            "paren_expr",
+            "list_lit",
+            "map_lit",
+        }:
+            return None
+        tree = cast(lark.Tree, tree.children[0])
+
+
 def trace(
     method: Callable[["Evaluator", lark.Tree], Any],
 ) -> Callable[["Evaluator", lark.Tree], Any]:
@@ -2287,6 +2318,9 @@ class Evaluator(lark.visitors.Interpreter[Result]):
         - member "." IDENT "(" [exprlist] ")" -- used for string operations
 
         - member "." IDENT "(" ")"  -- used for a several timestamp operations.
+
+        A qualified function name, for example ``sets.contains(a, b)``, comes before all of these.
+        See https://github.com/google/cel-spec/blob/master/doc/langdef.md#name-resolution
         """
         sub_expr: CELFunction
         result_value: Result
@@ -2298,6 +2332,17 @@ class Evaluator(lark.visitors.Interpreter[Result]):
         member_tree, method_name_token = cast(
             tuple[lark.Tree, lark.Token], tree.children[:2]
         )
+
+        namespace = qualified_name(member_tree)
+        if namespace is not None:
+            function_name = f"{namespace}.{method_name_token.value}"
+            if function_name in self.activation.functions:
+                arguments = (
+                    self.visit_children(cast(lark.Tree, tree.children[2]))
+                    if len(tree.children) == 3
+                    else []
+                )
+                return self.function_eval(lark.Token("IDENT", function_name), arguments)
 
         if method_name_token.value in {
             "map",
@@ -3385,7 +3430,16 @@ class Phase1Transpiler(lark.visitors.Visitor_Recursive):
                 tuple[TranspilerTree, lark.Token], tree.children
             )
             exprlist = None
-        if property_name_token.value in {
+
+        namespace = qualified_name(member_tree)
+        function_name = f"{namespace}.{property_name_token.value}"
+        if namespace is not None and function_name in self.activation.functions:
+            template = Template("${func_name}(${exprlist})")
+            tree.transpiled = template.substitute(
+                func_name=self.func_name(function_name),
+                exprlist=exprlist.transpiled if exprlist else "",
+            )
+        elif property_name_token.value in {
             "map",
             "filter",
             "all",
