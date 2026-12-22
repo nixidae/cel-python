@@ -71,3 +71,5 @@ The following modules are described here:
 ..  automodule:: celpy.ext.strings
 
 ..  automodule:: celpy.ext.lists
+
+..  automodule:: celpy.ext.sets
