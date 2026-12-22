@@ -231,7 +231,8 @@ def test_function_size():
     with pytest.raises(TypeError):
         function_size(celtypes.DoubleType("3.14"))
 
-    assert function_size(None) == 0
+    with pytest.raises(TypeError):
+        function_size(None)
 
 
 def test_referent():
@@ -1385,342 +1386,6 @@ def test_member_dot_arg_method_1(monkeypatch):
     assert evaluator_0.member_dot_arg(tree.children[0]) == celtypes.BoolType(True)
 
 
-def test_build_macro_eval(monkeypatch):
-    evaluator_0 = Evaluator(None, activation=Mock())
-
-    mock_evaluator_class = Mock(
-        return_value=Mock(
-            # OLD DESIGN
-            set_activation=Mock(
-                return_value=Mock(evaluate=Mock(return_value=sentinel.output))
-            ),
-            evaluate=Mock(return_value=sentinel.output),
-        )
-    )
-    monkeypatch.setattr(celpy.evaluation, "Evaluator", mock_evaluator_class)
-
-    sub_expression = lark.Tree(data="expr", children=[])
-    child = lark.Tree(
-        data="member_dot_arg",
-        children=[
-            lark.Tree(data="primary", children=[]),
-            lark.Token("IDENT", "map"),
-            lark.Tree(
-                data="exprlist",
-                children=[
-                    lark.Tree(data="ident", children=[lark.Token("IDENT", "variable")]),
-                    sub_expression,
-                ],
-            ),
-        ],
-    )
-    subexpr = evaluator_0.build_macro_eval(child)
-
-    # Nested `Evaluator` instance created
-    assert mock_evaluator_class.mock_calls == [
-        call(
-            sub_expression, activation=evaluator_0.activation
-        )  # , functions=evaluator_0.functions)
-    ]
-
-    # When we evaluated the sub-expression created, it uses the nest `Evaluator` instance.
-    assert subexpr(sentinel.input) == sentinel.output
-
-    # The nested evaluator's top-level activation had the input value set.
-    assert mock_evaluator_class.return_value.evaluate.mock_calls == [
-        call({"variable": sentinel.input})
-    ]
-
-
-def test_build_ss_macro_eval(monkeypatch):
-    evaluator_0 = Evaluator(None, activation=Mock())
-
-    mock_evaluator_class = Mock(
-        return_value=Mock(
-            # OLD DESIGN
-            set_activation=Mock(
-                return_value=Mock(
-                    evaluate=Mock(side_effect=[sentinel.output, CELEvalError])
-                )
-            ),
-            evaluate=Mock(side_effect=[sentinel.output, CELEvalError]),
-        )
-    )
-    monkeypatch.setattr(celpy.evaluation, "Evaluator", mock_evaluator_class)
-
-    sub_expression = lark.Tree(data="expr", children=[])
-    child = lark.Tree(
-        data="member_dot_arg",
-        children=[
-            lark.Tree(data="primary", children=[]),
-            lark.Token("IDENT", "map"),
-            lark.Tree(
-                data="exprlist",
-                children=[
-                    lark.Tree(data="ident", children=[lark.Token("IDENT", "variable")]),
-                    sub_expression,
-                ],
-            ),
-        ],
-    )
-    subexpr = evaluator_0.build_ss_macro_eval(child)
-
-    # Nested `Evaluator` instance created
-    assert mock_evaluator_class.mock_calls == [
-        call(
-            sub_expression, activation=evaluator_0.activation
-        )  # , functions=evaluator_0.functions)
-    ]
-
-    # When we evaluated the sub-expression created, it uses the nest `Evaluator` instance.
-    # The first result is expected.
-    assert subexpr(sentinel.input) == sentinel.output
-
-    # When we evaluated the sub-expression created, it uses the nest `Evaluator` instance.
-    # The second result is the exception, transformed into a CELEvalError.
-    assert isinstance(subexpr(sentinel.input), CELEvalError)
-
-    # The nested evaluator's top-level activation had the input value set.
-    assert mock_evaluator_class.return_value.evaluate.mock_calls == [
-        call({"variable": sentinel.input}),
-        call({"variable": sentinel.input}),
-    ]
-
-
-def test_build_reduce_macro_eval(monkeypatch):
-    evaluator_0 = Evaluator(None, activation=Mock())
-
-    mock_evaluator_class = Mock(
-        return_value=Mock(
-            # OLD DESIGN
-            set_activation=Mock(
-                return_value=Mock(evaluate=Mock(return_value=sentinel.output))
-            ),
-            evaluate=Mock(return_value=sentinel.output),
-        )
-    )
-    monkeypatch.setattr(celpy.evaluation, "Evaluator", mock_evaluator_class)
-
-    sub_expression_1 = lark.Tree(data="expr", children=["1"])
-    sub_expression_2 = lark.Tree(data="expr", children=["2"])
-    child = lark.Tree(
-        data="member_dot_arg",
-        children=[
-            lark.Tree(data="primary", children=[]),
-            lark.Token("IDENT", "reduce"),
-            lark.Tree(
-                data="exprlist",
-                children=[
-                    lark.Tree(data="ident", children=[lark.Token("IDENT", "r")]),
-                    lark.Tree(data="ident", children=[lark.Token("IDENT", "i")]),
-                    sub_expression_1,
-                    sub_expression_2,
-                ],
-            ),
-        ],
-    )
-    subexpr, init_value = evaluator_0.build_reduce_macro_eval(child)
-
-    # Nested `Evaluator` instance created
-    assert mock_evaluator_class.mock_calls == [
-        call(
-            sub_expression_2, activation=evaluator_0.activation
-        )  # , functions=evaluator_0.functions)
-    ]
-
-    # init_value is the sub_expression
-    assert init_value == sub_expression_1
-
-    # When we evaluated the sub-expression created, it uses the nest `Evaluator` instance.
-    assert subexpr(sentinel.input1, sentinel.input2) == sentinel.output
-
-    # The nested evaluator's top-level activation had the input value set.
-    assert mock_evaluator_class.return_value.evaluate.mock_calls == [
-        call({"r": sentinel.input1, "i": sentinel.input2})
-    ]
-
-
-def macro_member_tree(macro_name, *args):
-    """Creates 'placeholder.macro_name(*args)' default args are variable, 0."""
-    tree = lark.Tree(
-        data="member",
-        children=[
-            lark.Tree(
-                data="member_dot_arg",
-                children=[
-                    lark.Tree(
-                        # monkeypatch to visit mocks member values
-                        data="primary",
-                        children=[
-                            lark.Tree(
-                                "ident", children=[lark.Token("IDENT", "placeholder")]
-                            )
-                        ],
-                    ),
-                    lark.Token("IDENT", macro_name),
-                    lark.Tree(
-                        data="exprlist",
-                        children=(
-                            # Most macros are variable and expression
-                            # reduce is two variables and two expressions.
-                            [
-                                lark.Tree(
-                                    "ident", children=[lark.Token("IDENT", "variable")]
-                                ),
-                                lark.Tree("expr", children=[lark.Token("INT", "0")]),
-                            ]
-                            if not args
-                            else args
-                        ),
-                        meta=Mock(line=1),
-                    ),
-                ],
-                meta=Mock(line=1),
-            )
-        ],
-        meta=Mock(line=1),
-    )
-    return tree
-
-
-def test_member_dot_arg_map(monkeypatch):
-    """The map macro ["hello", "world"].map(x, x) == ["hello", "world"]"""
-    visit = Mock(
-        return_value=[celtypes.StringType("hello"), celtypes.StringType("world")]
-    )
-    monkeypatch.setattr(Evaluator, "visit", visit)
-    build_macro_eval = Mock(return_value=lambda x: x)
-    monkeypatch.setattr(Evaluator, "build_macro_eval", build_macro_eval)
-
-    tree = macro_member_tree("map")
-
-    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
-    assert evaluator_0.member_dot_arg(tree.children[0]) == celtypes.ListType(
-        [
-            celtypes.StringType("hello"),
-            celtypes.StringType("world"),
-        ]
-    )
-
-
-def test_member_dot_arg_filter(monkeypatch):
-    """The filter macro [true, false].filter(x, x) == [true]"""
-    visit = Mock(return_value=[celtypes.BoolType(True), celtypes.BoolType(False)])
-    monkeypatch.setattr(Evaluator, "visit", visit)
-    build_macro_eval = Mock(return_value=lambda x: x)
-    monkeypatch.setattr(Evaluator, "build_macro_eval", build_macro_eval)
-
-    tree = macro_member_tree("filter")
-
-    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
-    assert evaluator_0.member_dot_arg(tree.children[0]) == celtypes.ListType(
-        [
-            celtypes.BoolType(True),
-        ]
-    )
-
-
-def test_member_dot_arg_all(monkeypatch):
-    """The filter macro [true, false].all(x, x) == [true]"""
-    visit = Mock(return_value=[celtypes.BoolType(True), celtypes.BoolType(False)])
-    monkeypatch.setattr(Evaluator, "visit", visit)
-    build_ss_macro_eval = Mock(return_value=lambda x: x)
-    monkeypatch.setattr(Evaluator, "build_ss_macro_eval", build_ss_macro_eval)
-
-    tree = macro_member_tree("all")
-
-    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
-    assert evaluator_0.member_dot_arg(tree.children[0]) == celtypes.BoolType(False)
-
-
-def test_member_dot_arg_all_issue_41(monkeypatch):
-    """The filter macro CelEvalError().all(x, x) == CelEvalError()"""
-    tree = macro_member_tree("all")
-    the_error = CELEvalError()
-    eval_0 = Evaluator(
-        tree,
-        activation=Mock(
-            functions={}, resolve_variable=Mock(return_value=the_error)
-        ),
-    )
-    assert eval_0.member_dot_arg(tree.children[0]) is the_error
-
-
-def test_member_dot_arg_exists(monkeypatch):
-    """The filter macro [true, false].exists(x, x) == [true]"""
-    visit = Mock(return_value=[celtypes.BoolType(True), celtypes.BoolType(False)])
-    monkeypatch.setattr(Evaluator, "visit", visit)
-    build_ss_macro_eval = Mock(return_value=lambda x: x)
-    monkeypatch.setattr(Evaluator, "build_ss_macro_eval", build_ss_macro_eval)
-
-    tree = macro_member_tree("exists")
-
-    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
-    assert evaluator_0.member_dot_arg(tree.children[0]) == celtypes.BoolType(True)
-
-
-def test_member_dot_arg_exists_one(monkeypatch):
-    """The filter macro [true, false].exists_one(x, x) == [true]"""
-    visit = Mock(return_value=[celtypes.BoolType(True), celtypes.BoolType(False)])
-    monkeypatch.setattr(Evaluator, "visit", visit)
-    build_macro_eval = Mock(return_value=lambda x: x)
-    monkeypatch.setattr(Evaluator, "build_macro_eval", build_macro_eval)
-
-    tree = macro_member_tree("exists_one")
-
-    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
-    assert evaluator_0.member_dot_arg(tree.children[0]) == celtypes.BoolType(True)
-
-
-def test_member_dot_arg_reduce(monkeypatch):
-    """The reduce macro [0, 1, 2].reduce(r, i, 0, r + 2*i +1) == 9"""
-    visit = Mock(
-        side_effect=[
-            [celtypes.IntType(0), celtypes.IntType(1), celtypes.IntType(2)],
-            celtypes.IntType(0),
-        ]
-    )
-    monkeypatch.setattr(Evaluator, "visit", visit)
-    build_reduce_macro_eval = Mock(return_value=(lambda x, y: x + 2 * y + 1, 0))
-    monkeypatch.setattr(Evaluator, "build_reduce_macro_eval", build_reduce_macro_eval)
-
-    tree = macro_member_tree(
-        "reduce",
-        lark.Tree("ident", children=[lark.Token("IDENT", "r")]),
-        lark.Tree("ident", children=[lark.Token("IDENT", "i")]),
-        lark.Tree(data="expr", children=[]),  # Initialization
-        lark.Tree(data="expr", children=[]),  # Reduction function
-    )
-
-    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
-    assert evaluator_0.member_dot_arg(tree.children[0]) == celtypes.IntType(9)
-
-
-def test_member_dot_arg_min(monkeypatch):
-    """The macro [3, 1, 2].min() == 1"""
-    visit = Mock(
-        return_value=[celtypes.IntType(3), celtypes.IntType(1), celtypes.IntType(2)]
-    )
-    monkeypatch.setattr(Evaluator, "visit", visit)
-
-    tree = macro_member_tree("min")
-
-    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
-    assert evaluator_0.member_dot_arg(tree.children[0]) == celtypes.IntType(1)
-
-
-def test_member_dot_arg_min_error(monkeypatch):
-    """The macro [].min() is an error"""
-    visit = Mock(return_value=[])
-    monkeypatch.setattr(Evaluator, "visit", visit)
-
-    tree = macro_member_tree("min")
-
-    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
-    result = evaluator_0.member_dot_arg(tree.children[0])
-    assert isinstance(result, CELEvalError)
-
-
 index_operator_params = [
     (
         celtypes.ListType(
@@ -2503,14 +2168,19 @@ def test_mapinits_bad():
         evaluator_0.mapinits(tree)
 
 
+CEL_PARSERS = {}
+
+
 @pytest.fixture(params=[celpy.InterpretedRunner, celpy.CompiledRunner])
 def evaluate_cel(request, monkeypatch):
     """Evaluate CEL source with each of the runners."""
     # The parser is cached with the tree class of the first runner that used it.
-    monkeypatch.setattr(celparser.CELParser, "CEL_PARSER", None)
+    parser = CEL_PARSERS.get(request.param)
+    monkeypatch.setattr(celparser.CELParser, "CEL_PARSER", parser)
 
     def evaluate(source, functions=None, **context):
         env = celpy.Environment(runner_class=request.param)
+        CEL_PARSERS[request.param] = celparser.CELParser.CEL_PARSER
         program = env.program(env.compile(source), functions)
         return program.evaluate(context)
 
@@ -2548,3 +2218,83 @@ def test_qualified_function_error(evaluate_cel, monkeypatch):
         evaluate_cel("ns.double(1, 2)", functions)
     with pytest.raises(CELEvalError):
         evaluate_cel("ns.triple(1)", functions)
+
+
+macro_params = [
+    ("[1, 2].map(x, x * 2) == [2, 4]", True),
+    ("[1, 2, 3].map(x, x > 1, x * 2) == [4, 6]", True),
+    ("{'a': 1}.map(k, k + 'b') == ['ab']", True),
+    ("[0].map(x, 1 / x)", CELEvalError),
+    ("[1, 0].map(x, 1 / x == 1, x)", CELEvalError),
+    ("[1].map(x, true, x / 0)", CELEvalError),
+    ("[1, 2].map(x, x, x)", CELEvalError),
+    ("true || [0].map(x, 1 / x) == []", True),
+    ("[1, 2].map(x, [x].map(x, x + 1)[0]) == [2, 3]", True),
+    ("[1, 2, 3].filter(x, x > 1) == [2, 3]", True),
+    ("[1].filter(x, x)", CELEvalError),
+    ("[0].filter(x, 1 / x == 1)", CELEvalError),
+    ("[1, 2].all(x, x > 0)", True),
+    ("[1, 2].all(x, x > 1)", False),
+    ("[0, 2].all(x, 4 / x == 5)", False),
+    ("[0, 2].all(x, 4 / x == 2)", CELEvalError),
+    ("[1].all(x, x)", CELEvalError),
+    ("[].all(x, x)", True),
+    ("[1, 2].exists(x, x > 1)", True),
+    ("[1, 2].exists(x, x > 2)", False),
+    ("[0, 2].exists(x, 4 / x == 2)", True),
+    ("[0, 2].exists(x, 4 / x == 5)", CELEvalError),
+    ("[1].exists(x, x)", CELEvalError),
+    ("[1, 2].exists_one(x, x > 1)", True),
+    ("[1, 2].exists_one(x, x > 0)", False),
+    ("[0, 1].exists_one(x, 1 / x == 1)", CELEvalError),
+    ("[1].exists_one(x, x)", CELEvalError),
+    ("[0, 1, 2].reduce(r, i, 0, r + 2 * i + 1) == 9", True),
+    ("[1, 0].reduce(r, i, 1, r / i)", CELEvalError),
+    ("[3, 1, 2].min() == 1", True),
+    ("[].min()", CELEvalError),
+    ("[1, null].min()", CELEvalError),
+    ("missing.map(x, x)", CELEvalError),
+]
+
+
+@pytest.mark.parametrize("source, expected", macro_params)
+def test_macro(evaluate_cel, source, expected):
+    if expected is CELEvalError:
+        with pytest.raises(CELEvalError):
+            evaluate_cel(source)
+    else:
+        assert evaluate_cel(source) == celtypes.BoolType(expected)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "null.map(x, x)",
+        "null.map(x, true, x)",
+        "null.filter(x, true)",
+        "null.all(x, true)",
+        "null.exists(x, true)",
+        "null.exists_one(x, true)",
+        "null.reduce(r, i, 0, r)",
+        "null.min()",
+        "size(null)",
+        "null.size()",
+        "size(1)",
+        "'abc'.map(x, x)",
+        "1.map(x, x)",
+    ],
+)
+def test_no_overload_issue_201(evaluate_cel, source):
+    """A receiver that is not a container is a CEL error, not an exception or a value."""
+    source = source.replace("null", "nothing").replace("1.map", "one.map")
+    with pytest.raises(CELEvalError) as exc_info:
+        evaluate_cel(source, nothing=None, one=celtypes.IntType(1))
+    # The CompiledRunner wraps the error in another one.
+    assert "no such overload" in repr(exc_info.value.args)
+
+
+@pytest.mark.parametrize("source", ["[1].map(x.y, x)", "[1].map(1, 2)"])
+def test_macro_bad_variable(evaluate_cel, source):
+    """The first argument names a variable, so it has to be a simple identifier."""
+    with pytest.raises(CELSyntaxError):
+        evaluate_cel(source)
