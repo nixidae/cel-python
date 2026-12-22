@@ -2497,3 +2497,32 @@ def test_mapinits_bad():
     evaluator_0 = Evaluator(tree, activation=Mock())
     with pytest.raises(ValueError):
         evaluator_0.mapinits(tree)
+
+
+@pytest.mark.parametrize(
+    "literal, expected",
+    [
+        (r"'\`\?'", "`?"),
+        (r"'\X41\x41\101'", "AAA"),
+        ("'''a\nb'''", "a\nb"),
+        (r"r'\?'", r"\?"),
+        # Not an octal escape: the first digit is at most 3.
+        (r"'\401'", r"\401"),
+    ],
+)
+def test_celstr_escapes(literal, expected):
+    assert celstr(lark.Token("STRING_LIT", literal)) == expected
+
+
+@pytest.mark.parametrize(
+    "literal, expected",
+    [
+        (r"b'\`\?'", b"`?"),
+        (r"b'\X41\377'", b"A\xff"),
+        ("b'''a\nb'''", b"a\nb"),
+        ("br'é'", "é".encode()),
+        ("br'''é'''", "é".encode()),
+    ],
+)
+def test_celbytes_escapes(literal, expected):
+    assert celbytes(lark.Token("BYTES_LIT", literal)) == expected
