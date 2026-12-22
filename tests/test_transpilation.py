@@ -278,7 +278,7 @@ macro_has_params = [
     ),
     (
         "dyn(6) * 7",
-        "CEL = celpy.evaluation.result(base_activation, lambda activation: operator.mul(celpy.celtypes.IntType(6), celpy.celtypes.IntType(7)))",
+        "CEL = celpy.evaluation.result(base_activation, lambda activation: celpy.evaluation.operator_mul(celpy.celtypes.IntType(6), celpy.celtypes.IntType(7)))",
         celtypes.IntType(42),
         "dyn(_)",
     ),
@@ -362,31 +362,31 @@ binary_operator_params = [
     ),
     (
         "40 + 2",
-        "CEL = celpy.evaluation.result(base_activation, lambda activation: operator.add(celpy.celtypes.IntType(40), celpy.celtypes.IntType(2)))",
+        "CEL = celpy.evaluation.result(base_activation, lambda activation: celpy.evaluation.operator_add(celpy.celtypes.IntType(40), celpy.celtypes.IntType(2)))",
         celtypes.IntType(42),
         "_+_",
     ),
     (
         "44 - 2",
-        "CEL = celpy.evaluation.result(base_activation, lambda activation: operator.sub(celpy.celtypes.IntType(44), celpy.celtypes.IntType(2)))",
+        "CEL = celpy.evaluation.result(base_activation, lambda activation: celpy.evaluation.operator_sub(celpy.celtypes.IntType(44), celpy.celtypes.IntType(2)))",
         celtypes.IntType(42),
         "_-_",
     ),
     (
         "6 * 7",
-        "CEL = celpy.evaluation.result(base_activation, lambda activation: operator.mul(celpy.celtypes.IntType(6), celpy.celtypes.IntType(7)))",
+        "CEL = celpy.evaluation.result(base_activation, lambda activation: celpy.evaluation.operator_mul(celpy.celtypes.IntType(6), celpy.celtypes.IntType(7)))",
         celtypes.IntType(42),
         "_*_",
     ),
     (
         "84 / 2",
-        "CEL = celpy.evaluation.result(base_activation, lambda activation: operator.truediv(celpy.celtypes.IntType(84), celpy.celtypes.IntType(2)))",
+        "CEL = celpy.evaluation.result(base_activation, lambda activation: celpy.evaluation.operator_truediv(celpy.celtypes.IntType(84), celpy.celtypes.IntType(2)))",
         celtypes.IntType(42),
         "_/_",
     ),
     (
         "85 % 43",
-        "CEL = celpy.evaluation.result(base_activation, lambda activation: operator.mod(celpy.celtypes.IntType(85), celpy.celtypes.IntType(43)))",
+        "CEL = celpy.evaluation.result(base_activation, lambda activation: celpy.evaluation.operator_mod(celpy.celtypes.IntType(85), celpy.celtypes.IntType(43)))",
         celtypes.IntType(42),
         "_%_",
     ),
@@ -399,19 +399,19 @@ binary_operator_params = [
     ),
     (
         "9223372036854775807 + 1",
-        "CEL = celpy.evaluation.result(base_activation, lambda activation: operator.add(celpy.celtypes.IntType(9223372036854775807), celpy.celtypes.IntType(1)))",
+        "CEL = celpy.evaluation.result(base_activation, lambda activation: celpy.evaluation.operator_add(celpy.celtypes.IntType(9223372036854775807), celpy.celtypes.IntType(1)))",
         CELEvalError,
         "_+_",
     ),
     (
         "9223372036854775807 * 2",
-        "CEL = celpy.evaluation.result(base_activation, lambda activation: operator.mul(celpy.celtypes.IntType(9223372036854775807), celpy.celtypes.IntType(2)))",
+        "CEL = celpy.evaluation.result(base_activation, lambda activation: celpy.evaluation.operator_mul(celpy.celtypes.IntType(9223372036854775807), celpy.celtypes.IntType(2)))",
         CELEvalError,
         "_*_",
     ),
     (
         "84 / 0",
-        "CEL = celpy.evaluation.result(base_activation, lambda activation: operator.truediv(celpy.celtypes.IntType(84), celpy.celtypes.IntType(0)))",
+        "CEL = celpy.evaluation.result(base_activation, lambda activation: celpy.evaluation.operator_truediv(celpy.celtypes.IntType(84), celpy.celtypes.IntType(0)))",
         CELEvalError,
         "_/_",
     ),
@@ -423,7 +423,7 @@ short_circuit_params = [
         dedent("""\
         # conditionalor:
         ex_1_l = lambda activation: celpy.celtypes.BoolType(True)
-        ex_1_r = lambda activation: celpy.evaluation.bool_ne(operator.truediv(celpy.celtypes.IntType(3), celpy.celtypes.IntType(0)), celpy.celtypes.IntType(0))
+        ex_1_r = lambda activation: celpy.evaluation.bool_ne(celpy.evaluation.operator_truediv(celpy.celtypes.IntType(3), celpy.celtypes.IntType(0)), celpy.celtypes.IntType(0))
         ex_1 = lambda activation: celpy.celtypes.logical_or(celpy.evaluation.result(activation, ex_1_l), celpy.evaluation.result(activation, ex_1_r))
         CEL = celpy.evaluation.result(base_activation, ex_1)"""),
         celtypes.BoolType(True),
@@ -433,7 +433,7 @@ short_circuit_params = [
         "(3 / 0 != 0) || true",
         dedent("""\
         # conditionalor:
-        ex_1_l = lambda activation: celpy.evaluation.bool_ne(operator.truediv(celpy.celtypes.IntType(3), celpy.celtypes.IntType(0)), celpy.celtypes.IntType(0))
+        ex_1_l = lambda activation: celpy.evaluation.bool_ne(celpy.evaluation.operator_truediv(celpy.celtypes.IntType(3), celpy.celtypes.IntType(0)), celpy.celtypes.IntType(0))
         ex_1_r = lambda activation: celpy.celtypes.BoolType(True)
         ex_1 = lambda activation: celpy.celtypes.logical_or(celpy.evaluation.result(activation, ex_1_l), celpy.evaluation.result(activation, ex_1_r))
         CEL = celpy.evaluation.result(base_activation, ex_1)"""),
@@ -445,7 +445,7 @@ short_circuit_params = [
         dedent("""\
         # conditionalor:
         ex_1_l = lambda activation: celpy.celtypes.BoolType(False)
-        ex_1_r = lambda activation: celpy.evaluation.bool_ne(operator.truediv(celpy.celtypes.IntType(3), celpy.celtypes.IntType(0)), celpy.celtypes.IntType(0))
+        ex_1_r = lambda activation: celpy.evaluation.bool_ne(celpy.evaluation.operator_truediv(celpy.celtypes.IntType(3), celpy.celtypes.IntType(0)), celpy.celtypes.IntType(0))
         ex_1 = lambda activation: celpy.celtypes.logical_or(celpy.evaluation.result(activation, ex_1_l), celpy.evaluation.result(activation, ex_1_r))
         CEL = celpy.evaluation.result(base_activation, ex_1)"""),
         CELEvalError,
@@ -455,7 +455,7 @@ short_circuit_params = [
         "(3 / 0 != 0) || false",
         dedent("""\
         # conditionalor:
-        ex_1_l = lambda activation: celpy.evaluation.bool_ne(operator.truediv(celpy.celtypes.IntType(3), celpy.celtypes.IntType(0)), celpy.celtypes.IntType(0))
+        ex_1_l = lambda activation: celpy.evaluation.bool_ne(celpy.evaluation.operator_truediv(celpy.celtypes.IntType(3), celpy.celtypes.IntType(0)), celpy.celtypes.IntType(0))
         ex_1_r = lambda activation: celpy.celtypes.BoolType(False)
         ex_1 = lambda activation: celpy.celtypes.logical_or(celpy.evaluation.result(activation, ex_1_l), celpy.evaluation.result(activation, ex_1_r))
         CEL = celpy.evaluation.result(base_activation, ex_1)"""),
@@ -467,7 +467,7 @@ short_circuit_params = [
         dedent("""\
         # conditionaland:
         ex_2_l = lambda activation: celpy.celtypes.BoolType(True)
-        ex_2_r = lambda activation: operator.truediv(celpy.celtypes.IntType(3), celpy.celtypes.IntType(0))
+        ex_2_r = lambda activation: celpy.evaluation.operator_truediv(celpy.celtypes.IntType(3), celpy.celtypes.IntType(0))
         ex_2 = lambda activation: celpy.celtypes.logical_and(celpy.evaluation.result(activation, ex_2_l), celpy.evaluation.result(activation, ex_2_r))
         CEL = celpy.evaluation.result(base_activation, ex_2)"""),
         CELEvalError,
@@ -478,7 +478,7 @@ short_circuit_params = [
         dedent("""\
         # conditionaland:
         ex_2_l = lambda activation: celpy.celtypes.BoolType(False)
-        ex_2_r = lambda activation: operator.truediv(celpy.celtypes.IntType(3), celpy.celtypes.IntType(0))
+        ex_2_r = lambda activation: celpy.evaluation.operator_truediv(celpy.celtypes.IntType(3), celpy.celtypes.IntType(0))
         ex_2 = lambda activation: celpy.celtypes.logical_and(celpy.evaluation.result(activation, ex_2_l), celpy.evaluation.result(activation, ex_2_r))
         CEL = celpy.evaluation.result(base_activation, ex_2)"""),
         celpy.celtypes.BoolType(False),
@@ -488,7 +488,7 @@ short_circuit_params = [
         "3 / 0 && true",
         dedent("""\
         # conditionaland:
-        ex_2_l = lambda activation: operator.truediv(celpy.celtypes.IntType(3), celpy.celtypes.IntType(0))
+        ex_2_l = lambda activation: celpy.evaluation.operator_truediv(celpy.celtypes.IntType(3), celpy.celtypes.IntType(0))
         ex_2_r = lambda activation: celpy.celtypes.BoolType(True)
         ex_2 = lambda activation: celpy.celtypes.logical_and(celpy.evaluation.result(activation, ex_2_l), celpy.evaluation.result(activation, ex_2_r))
         CEL = celpy.evaluation.result(base_activation, ex_2)"""),
@@ -499,7 +499,7 @@ short_circuit_params = [
         "3 / 0 && false",
         dedent("""\
         # conditionaland:
-        ex_2_l = lambda activation: operator.truediv(celpy.celtypes.IntType(3), celpy.celtypes.IntType(0))
+        ex_2_l = lambda activation: celpy.evaluation.operator_truediv(celpy.celtypes.IntType(3), celpy.celtypes.IntType(0))
         ex_2_r = lambda activation: celpy.celtypes.BoolType(False)
         ex_2 = lambda activation: celpy.celtypes.logical_and(celpy.evaluation.result(activation, ex_2_l), celpy.evaluation.result(activation, ex_2_r))
         CEL = celpy.evaluation.result(base_activation, ex_2)"""),
@@ -510,9 +510,9 @@ short_circuit_params = [
         "(13 % 2 != 0) ? (13 * 3 + 1) : (13 / 0)",
         dedent("""\
         # expr:
-        ex_0_c = lambda activation: celpy.evaluation.bool_ne(operator.mod(celpy.celtypes.IntType(13), celpy.celtypes.IntType(2)), celpy.celtypes.IntType(0))
-        ex_0_l = lambda activation: operator.add(operator.mul(celpy.celtypes.IntType(13), celpy.celtypes.IntType(3)), celpy.celtypes.IntType(1))
-        ex_0_r = lambda activation: operator.truediv(celpy.celtypes.IntType(13), celpy.celtypes.IntType(0))
+        ex_0_c = lambda activation: celpy.evaluation.bool_ne(celpy.evaluation.operator_mod(celpy.celtypes.IntType(13), celpy.celtypes.IntType(2)), celpy.celtypes.IntType(0))
+        ex_0_l = lambda activation: celpy.evaluation.operator_add(celpy.evaluation.operator_mul(celpy.celtypes.IntType(13), celpy.celtypes.IntType(3)), celpy.celtypes.IntType(1))
+        ex_0_r = lambda activation: celpy.evaluation.operator_truediv(celpy.celtypes.IntType(13), celpy.celtypes.IntType(0))
         ex_0 = lambda activation: celpy.celtypes.logical_condition(celpy.evaluation.result(activation, ex_0_c), celpy.evaluation.result(activation, ex_0_l), celpy.evaluation.result(activation, ex_0_r))
         CEL = celpy.evaluation.result(base_activation, ex_0)"""),
         celtypes.IntType(40),
@@ -522,9 +522,9 @@ short_circuit_params = [
         "(12 % 2 != 0) ? (12 / 0) : (12 / 2)",
         dedent("""\
         # expr:
-        ex_0_c = lambda activation: celpy.evaluation.bool_ne(operator.mod(celpy.celtypes.IntType(12), celpy.celtypes.IntType(2)), celpy.celtypes.IntType(0))
-        ex_0_l = lambda activation: operator.truediv(celpy.celtypes.IntType(12), celpy.celtypes.IntType(0))
-        ex_0_r = lambda activation: operator.truediv(celpy.celtypes.IntType(12), celpy.celtypes.IntType(2))
+        ex_0_c = lambda activation: celpy.evaluation.bool_ne(celpy.evaluation.operator_mod(celpy.celtypes.IntType(12), celpy.celtypes.IntType(2)), celpy.celtypes.IntType(0))
+        ex_0_l = lambda activation: celpy.evaluation.operator_truediv(celpy.celtypes.IntType(12), celpy.celtypes.IntType(0))
+        ex_0_r = lambda activation: celpy.evaluation.operator_truediv(celpy.celtypes.IntType(12), celpy.celtypes.IntType(2))
         ex_0 = lambda activation: celpy.celtypes.logical_condition(celpy.evaluation.result(activation, ex_0_c), celpy.evaluation.result(activation, ex_0_l), celpy.evaluation.result(activation, ex_0_r))
         CEL = celpy.evaluation.result(base_activation, ex_0)"""),
         celtypes.IntType(6),
@@ -534,9 +534,9 @@ short_circuit_params = [
         "(14 % 0 != 0) ? (14 * 3 + 1) : (14 / 2)",
         dedent("""\
         # expr:
-        ex_0_c = lambda activation: celpy.evaluation.bool_ne(operator.mod(celpy.celtypes.IntType(14), celpy.celtypes.IntType(0)), celpy.celtypes.IntType(0))
-        ex_0_l = lambda activation: operator.add(operator.mul(celpy.celtypes.IntType(14), celpy.celtypes.IntType(3)), celpy.celtypes.IntType(1))
-        ex_0_r = lambda activation: operator.truediv(celpy.celtypes.IntType(14), celpy.celtypes.IntType(2))
+        ex_0_c = lambda activation: celpy.evaluation.bool_ne(celpy.evaluation.operator_mod(celpy.celtypes.IntType(14), celpy.celtypes.IntType(0)), celpy.celtypes.IntType(0))
+        ex_0_l = lambda activation: celpy.evaluation.operator_add(celpy.evaluation.operator_mul(celpy.celtypes.IntType(14), celpy.celtypes.IntType(3)), celpy.celtypes.IntType(1))
+        ex_0_r = lambda activation: celpy.evaluation.operator_truediv(celpy.celtypes.IntType(14), celpy.celtypes.IntType(2))
         ex_0 = lambda activation: celpy.celtypes.logical_condition(celpy.evaluation.result(activation, ex_0_c), celpy.evaluation.result(activation, ex_0_l), celpy.evaluation.result(activation, ex_0_r))
         CEL = celpy.evaluation.result(base_activation, ex_0)"""),
         CELEvalError,
@@ -757,7 +757,7 @@ member_dot_arg_method_macro = [
         dedent("""\
         # member_dot_arg filter:
         ex_10_l = lambda activation: celpy.celtypes.ListType([celpy.celtypes.IntType(42), celpy.celtypes.IntType(0)])
-        ex_10_x = lambda activation: celpy.evaluation.bool_gt(operator.truediv(celpy.celtypes.IntType(2), activation.x), celpy.celtypes.IntType(0))
+        ex_10_x = lambda activation: celpy.evaluation.bool_gt(celpy.evaluation.operator_truediv(celpy.celtypes.IntType(2), activation.x), celpy.celtypes.IntType(0))
         ex_10 = lambda activation: celpy.evaluation.macro_filter(activation, 'x', ex_10_x, ex_10_l)
         CEL = celpy.evaluation.result(base_activation, lambda activation: celpy.evaluation.bool_eq(ex_10(activation), celpy.celtypes.ListType([celpy.celtypes.IntType(42)])))"""),
         CELEvalError,
@@ -779,7 +779,7 @@ member_dot_arg_method_macro = [
         dedent("""\
         # member_dot_arg exists_one:
         ex_10_l = lambda activation: celpy.celtypes.ListType([celpy.celtypes.IntType(42), celpy.celtypes.IntType(0)])
-        ex_10_x = lambda activation: celpy.evaluation.bool_gt(operator.truediv(celpy.celtypes.IntType(2), activation.x), celpy.celtypes.IntType(0))
+        ex_10_x = lambda activation: celpy.evaluation.bool_gt(celpy.evaluation.operator_truediv(celpy.celtypes.IntType(2), activation.x), celpy.celtypes.IntType(0))
         ex_10 = lambda activation: celpy.evaluation.macro_exists_one(activation, 'x', ex_10_x, ex_10_l)
         CEL = celpy.evaluation.result(base_activation, lambda activation: celpy.evaluation.bool_eq(ex_10(activation), celpy.celtypes.BoolType(True)))"""),
         CELEvalError,

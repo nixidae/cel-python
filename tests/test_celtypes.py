@@ -51,6 +51,13 @@ def test_bool_type():
     assert logical_and(exc, f) == f
     with pytest.raises(TypeError):
         logical_and(exc, StringType("nope"))
+    assert logical_and(exc, CELEvalError("other")) is exc
+    assert logical_and(f, IntType(1)) == f
+    assert logical_and(IntType(1), f) == f
+    with pytest.raises(TypeError):
+        logical_and(t, IntType(1))
+    with pytest.raises(TypeError):
+        logical_and(IntType(1), t)
 
     assert logical_or(t, t) == t
     assert logical_or(t, f) == t
@@ -62,6 +69,13 @@ def test_bool_type():
     assert logical_or(exc, f) == exc
     with pytest.raises(TypeError):
         logical_or(exc, StringType("nope"))
+    assert logical_or(exc, CELEvalError("other")) is exc
+    assert logical_or(t, IntType(1)) == t
+    assert logical_or(IntType(1), t) == t
+    with pytest.raises(TypeError):
+        logical_or(f, IntType(1))
+    with pytest.raises(TypeError):
+        logical_or(IntType(1), f)
 
     assert logical_not(t) == f
     assert logical_not(f) == t

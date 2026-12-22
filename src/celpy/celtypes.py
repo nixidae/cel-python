@@ -322,10 +322,18 @@ def logical_condition(e: Value, x: Value, y: Value) -> Value:
     return result_value
 
 
+def _error(x: Value) -> Value:
+    """The operand that decides the result of ``&&`` or ``||`` when it is not a ``bool``."""
+    if isinstance(x, Exception):
+        return x
+    raise TypeError(f"no such overload: {type(x)} is not a bool")
+
+
 def logical_and(x: Value, y: Value) -> Value:
     """
     Native Python has a left-to-right rule.
     CEL && is commutative with non-Boolean values, including error objects.
+    An error is the result when it decides it. Any other value is a type error then.
 
     .. TODO:: Consider passing closures instead of Values.
 
@@ -334,15 +342,17 @@ def logical_and(x: Value, y: Value) -> Value:
         Otherwise, it's True or a CELEvalError, return y().
     """
     if not isinstance(x, BoolType) and not isinstance(y, BoolType):
+        if isinstance(x, Exception) and isinstance(y, Exception):
+            return x  # The first error, as cel-go does.
         raise TypeError(f"{type(x)} {x!r} and {type(y)} {y!r}")
     elif not isinstance(x, BoolType) and isinstance(y, BoolType):
         if y:
-            return x  # whatever && true == whatever
+            return _error(x)  # error && true == error
         else:
             return y  # whatever && false == false
     elif isinstance(x, BoolType) and not isinstance(y, BoolType):
         if x:
-            return y  # true && whatever == whatever
+            return _error(y)  # true && error == error
         else:
             return x  # false && whatever == false
     else:
@@ -384,7 +394,8 @@ def logical_or(x: Value, y: Value) -> Value:
 
     is a "True"
 
-    If the operand(s) are not ``BoolType``, we'll create an ``TypeError`` that will become a ``CELEvalError``.
+    If an operand that is not ``BoolType`` decides the result, we'll create an ``TypeError``
+    that will become a ``CELEvalError``.
 
     .. TODO:: Consider passing closures instead of Values.
 
@@ -393,17 +404,19 @@ def logical_or(x: Value, y: Value) -> Value:
         Otherwise, it's False or a CELEvalError, return y().
     """
     if not isinstance(x, BoolType) and not isinstance(y, BoolType):
+        if isinstance(x, Exception) and isinstance(y, Exception):
+            return x  # The first error, as cel-go does.
         raise TypeError(f"{type(x)} {x!r} or {type(y)} {y!r}")
     elif not isinstance(x, BoolType) and isinstance(y, BoolType):
         if y:
             return y  # whatever || true == true
         else:
-            return x  # whatever || false == whatever
+            return _error(x)  # error || false == error
     elif isinstance(x, BoolType) and not isinstance(y, BoolType):
         if x:
             return x  # true || whatever == true
         else:
-            return y  # false || whatever == whatever
+            return _error(y)  # false || error == error
     else:
         return BoolType(cast(BoolType, x) or cast(BoolType, y))
 

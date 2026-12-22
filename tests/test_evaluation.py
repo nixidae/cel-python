@@ -217,6 +217,64 @@ def test_function_matches():
     assert function_matches(empty_string, "^$")
 
 
+arithmetic_errors = [
+    (operator_add, celtypes.IntType(1), celtypes.DoubleType(1.0)),
+    (operator_add, celtypes.DoubleType(1.0), celtypes.IntType(1)),
+    (operator_add, celtypes.IntType(1), celtypes.UintType(1)),
+    (operator_add, celtypes.BoolType(True), celtypes.IntType(1)),
+    (operator_add, celtypes.BoolType(True), celtypes.BoolType(True)),
+    (operator_add, celtypes.StringType("a"), celtypes.BytesType(b"a")),
+    (operator_add, celtypes.MapType(), celtypes.MapType()),
+    (operator_add, None, None),
+    (operator_add, celtypes.DurationType("1s"), celtypes.IntType(1)),
+    (operator_sub, celtypes.StringType("a"), celtypes.StringType("a")),
+    (
+        operator_sub,
+        celtypes.DurationType("1s"),
+        celtypes.TimestampType("2009-02-13T23:31:30Z"),
+    ),
+    (operator_mul, celtypes.StringType("a"), celtypes.IntType(3)),
+    (operator_mul, celtypes.IntType(3), celtypes.ListType()),
+    (operator_mul, celtypes.DurationType("1s"), celtypes.IntType(2)),
+    (operator_truediv, celtypes.DurationType("4s"), celtypes.DurationType("2s")),
+    (operator_mod, celtypes.StringType("%d"), celtypes.IntType(1)),
+    (operator_mod, celtypes.DoubleType(1.0), celtypes.DoubleType(1.0)),
+]
+
+
+@pytest.mark.parametrize("function, left, right", arithmetic_errors)
+def test_arithmetic_has_no_overload(function, left, right):
+    """Python has a result for most of these. CEL does not."""
+    with pytest.raises(TypeError):
+        function(left, right)
+    error = CELEvalError("error")
+    assert function(error, right) is error
+    assert function(left, error) is error
+
+
+arithmetic_results = [
+    (operator_add, celtypes.StringType("a"), celtypes.StringType("b"), "ab"),
+    (operator_add, celtypes.BytesType(b"a"), celtypes.BytesType(b"b"), b"ab"),
+    (operator_add, celtypes.DoubleType(1.0), celtypes.DoubleType(0.5), 1.5),
+    (operator_add, 40, celtypes.IntType(2), celtypes.IntType(42)),
+    (operator_add, "a", celtypes.StringType("b"), "ab"),
+    (
+        operator_sub,
+        celtypes.DurationType("3s"),
+        celtypes.DurationType("1s"),
+        celtypes.DurationType("2s"),
+    ),
+]
+
+
+@pytest.mark.parametrize("function, left, right, expected", arithmetic_results)
+def test_arithmetic_result_has_a_cel_type(function, left, right, expected):
+    """Otherwise the result has no overload in the next operator."""
+    value = function(left, right)
+    assert value == expected
+    assert type(value) is type(right)
+
+
 def test_function_size():
     container_1 = celtypes.ListType(
         [

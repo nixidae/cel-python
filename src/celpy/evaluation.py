@@ -26,7 +26,7 @@ The general idea is to map CEL operators to Python operators and push the
 real work off to Python objects defined by the :py:mod:`celpy.celtypes` module.
 
 CEL operator ``+`` is implemented by a ``"_+_"`` function.
-We map this name to :py:func:`operator.add`.
+We map this name to :py:func:`operator_add`.
 This will then look for :py:meth:`__add__` methods in the various :py:mod:`celpy.celtypes`
 types.
 
@@ -51,6 +51,7 @@ during evaluation. It's a union of the :py:class:`celpy.celtypes.CELTypes` type 
 """
 
 import collections
+import datetime
 import logging
 import operator
 import os
@@ -341,6 +342,139 @@ def operator_in(item: Result, container: Result) -> Result:
     return result_value
 
 
+# The types of the operands, and of the result, of each arithmetic operator.
+# See https://github.com/google/cel-spec/blob/master/doc/langdef.md#list-of-standard-definitions
+_NUMBERS = [
+    (celpy.celtypes.IntType, celpy.celtypes.IntType, celpy.celtypes.IntType),
+    (celpy.celtypes.UintType, celpy.celtypes.UintType, celpy.celtypes.UintType),
+    (celpy.celtypes.DoubleType, celpy.celtypes.DoubleType, celpy.celtypes.DoubleType),
+]
+arithmetic_overloads: dict[
+    Callable[[Any, Any], Any], Sequence[tuple[type, type, type]]
+] = {
+    operator.add: [
+        *_NUMBERS,
+        (
+            celpy.celtypes.StringType,
+            celpy.celtypes.StringType,
+            celpy.celtypes.StringType,
+        ),
+        (celpy.celtypes.BytesType, celpy.celtypes.BytesType, celpy.celtypes.BytesType),
+        (celpy.celtypes.ListType, celpy.celtypes.ListType, celpy.celtypes.ListType),
+        (
+            celpy.celtypes.TimestampType,
+            celpy.celtypes.DurationType,
+            celpy.celtypes.TimestampType,
+        ),
+        (
+            celpy.celtypes.DurationType,
+            celpy.celtypes.TimestampType,
+            celpy.celtypes.TimestampType,
+        ),
+        (
+            celpy.celtypes.DurationType,
+            celpy.celtypes.DurationType,
+            celpy.celtypes.DurationType,
+        ),
+    ],
+    operator.sub: [
+        *_NUMBERS,
+        (
+            celpy.celtypes.TimestampType,
+            celpy.celtypes.TimestampType,
+            celpy.celtypes.DurationType,
+        ),
+        (
+            celpy.celtypes.TimestampType,
+            celpy.celtypes.DurationType,
+            celpy.celtypes.TimestampType,
+        ),
+        (
+            celpy.celtypes.DurationType,
+            celpy.celtypes.DurationType,
+            celpy.celtypes.DurationType,
+        ),
+    ],
+    operator.mul: _NUMBERS,
+    operator.truediv: _NUMBERS,
+    operator.mod: _NUMBERS[:2],
+}
+
+
+def operand_type(value: Result) -> type:
+    """
+    The CEL type of an operand.
+
+    A user-defined function can return a Python value, which has the matching CEL type.
+
+    >>> operand_type(True)
+    <class 'celpy.celtypes.BoolType'>
+    >>> operand_type(42)
+    <class 'celpy.celtypes.IntType'>
+    """
+    if isinstance(value, bool):
+        return celpy.celtypes.BoolType
+    for cel_type, native_type in (
+        (celpy.celtypes.BoolType, celpy.celtypes.BoolType),
+        (celpy.celtypes.UintType, celpy.celtypes.UintType),
+        (celpy.celtypes.IntType, int),
+        (celpy.celtypes.DoubleType, float),
+        (celpy.celtypes.StringType, str),
+        (celpy.celtypes.BytesType, bytes),
+        (celpy.celtypes.ListType, list),
+        (celpy.celtypes.TimestampType, datetime.datetime),
+        (celpy.celtypes.DurationType, datetime.timedelta),
+    ):
+        if isinstance(value, native_type):
+            return cel_type
+    return type(value)
+
+
+def arithmetic(
+    function: Callable[[Any, Any], Any], left: Result, right: Result
+) -> Result:
+    """
+    Apply an operator to two operands for which CEL has an overload.
+
+    Python has more: ``1 + 1.0``, ``True + 1``, ``'a' * 3`` and ``'%d' % 1`` are errors in CEL.
+    """
+    if isinstance(left, CELEvalError):
+        return left
+    if isinstance(right, CELEvalError):
+        return right
+    operands = (operand_type(left), operand_type(right))
+    for left_type, right_type, result_type in arithmetic_overloads[function]:
+        if operands == (left_type, right_type):
+            value = function(left, right)
+            return cast(
+                Result,
+                value if isinstance(value, result_type) else result_type(value),
+            )
+    raise TypeError(
+        f"no such overload: {function.__name__}({type(left)}, {type(right)})"
+    )
+
+
+def operator_add(left: Result, right: Result) -> Result:
+    return arithmetic(operator.add, left, right)
+
+
+def operator_sub(left: Result, right: Result) -> Result:
+    return arithmetic(operator.sub, left, right)
+
+
+def operator_mul(left: Result, right: Result) -> Result:
+    return arithmetic(operator.mul, left, right)
+
+
+def operator_truediv(left: Result, right: Result) -> Result:
+    return arithmetic(operator.truediv, left, right)
+
+
+def operator_mod(left: Result, right: Result) -> Result:
+    return arithmetic(operator.mod, left, right)
+
+
 def function_size(container: Result) -> Result:
     """
     The size() function applied to a Value.
@@ -498,11 +632,11 @@ def bool_ne(a: Result, b: Result) -> Result:
 base_functions: dict[str, CELFunction] = {
     "!_": celpy.celtypes.logical_not,
     "-_": operator.neg,
-    "_+_": operator.add,
-    "_-_": operator.sub,
-    "_*_": operator.mul,
-    "_/_": operator.truediv,
-    "_%_": operator.mod,
+    "_+_": operator_add,
+    "_-_": operator_sub,
+    "_*_": operator_mul,
+    "_/_": operator_truediv,
+    "_%_": operator_mod,
     "_<_": bool_lt,
     "_<=_": bool_le,
     "_>_": bool_gt,
@@ -3102,7 +3236,7 @@ class Phase1Transpiler(lark.visitors.Visitor_Recursive):
     >>> tp = Phase1Transpiler(Mock(base_activation=celpy.Activation()))
     >>> _ = tp.visit(tree)
     >>> tree.transpiled
-    'operator.mul(celpy.celtypes.IntType(7), operator.add(celpy.celtypes.IntType(3), celpy.celtypes.IntType(3)))'
+    'celpy.evaluation.operator_mul(celpy.celtypes.IntType(7), celpy.evaluation.operator_add(celpy.celtypes.IntType(3), celpy.celtypes.IntType(3)))'
 
     Some constructs wrap macros or short-circuit logic, and require a more sophisticated execution.
     There will be "checked exceptions", returned as values.
