@@ -373,7 +373,6 @@ Scenario: has/single_message_set_to_default
     When CEL expression 'has(TestAllTypes{standalone_message: TestAllTypes.NestedMessage{}}.standalone_message)' is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: has/single_enum_unset
 
     Given container is 'cel.expr.conformance.proto3'

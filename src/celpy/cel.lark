@@ -86,10 +86,14 @@ unary_neg      : "-"
 //                | member "{" [fieldinits] "}"
 
 // Expose constructs in the AST.
-member         : member_dot | member_dot_arg | member_index | member_object | primary
+// The forms with "?" are the optional syntax: member.?name, member[?index], [?item], {?key: value}, Type{?field: value}
+// See https://github.com/google/cel-spec/wiki/proposal-246
+member         : member_dot | member_opt_dot | member_dot_arg | member_index | member_opt_index | member_object | primary
 member_dot     : member "." IDENT
+member_opt_dot : member "." "?" IDENT
 member_dot_arg : member "." IDENT "(" [exprlist] ")"
 member_index   : member "[" expr "]"
+member_opt_index : member "[" "?" expr "]"
 member_object  : member "{" [fieldinits] "}"
 
 
@@ -108,14 +112,20 @@ dot_ident      : "." IDENT
 ident_arg      : IDENT "(" [exprlist] ")"
 ident          : IDENT
 paren_expr     : "(" expr ")"
-list_lit       : "[" [exprlist] "]"
+list_lit       : "[" [list_items] "]"
 map_lit        : "{" [mapinits] "}"
 
 exprlist       : expr ("," expr)*
 
-fieldinits     : IDENT ":" expr ("," IDENT ":" expr)*
+?list_items    : _list_item ("," _list_item)* -> exprlist
+_list_item     : expr | opt_expr
+opt_expr       : "?" expr
 
-mapinits       : expr ":" expr ("," expr ":" expr)*
+fieldinits     : _field ":" expr ("," _field ":" expr)*
+_field         : IDENT | opt_field
+opt_field      : "?" IDENT
+
+mapinits       : _list_item ":" expr ("," _list_item ":" expr)*
 
 // Elevated from Terminals to expose the type name in the AST.
 literal        : UINT_LIT | FLOAT_LIT | INT_LIT | MLSTRING_LIT | STRING_LIT | BYTES_LIT

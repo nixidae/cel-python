@@ -221,6 +221,7 @@ Value = Union[
     "StringType",
     "TimestampType",
     "UintType",
+    "OptionalType",
 ]
 
 # The domain of types used to build Annotations.
@@ -1497,6 +1498,125 @@ class FunctionType:
 
     def __call__(self, *args: Value, **kwargs: Value) -> Value:
         raise NotImplementedError
+
+
+class OptionalType:
+    """
+    A value that may be absent: ``optional.of(x)`` is ``OptionalType(x)``, ``optional.none()`` is ``OptionalType()``.
+
+    See https://pkg.go.dev/github.com/google/cel-go/cel#OptionalTypes
+
+    >>> OptionalType(IntType(42)).value()
+    IntType(42)
+    >>> OptionalType().has_value()
+    False
+
+    An optional of ``null`` has a value.
+
+    >>> OptionalType(None).has_value()
+    True
+
+    A selection or an index applies to the value, and the result is optional again.
+
+    >>> name = OptionalType(MapType({StringType("name"): IntType(42)}))
+    >>> name.get("name")
+    OptionalType(IntType(42))
+    >>> name.get("missing").get("name")
+    OptionalType()
+    """
+
+    def __init__(self, *value: Value) -> None:
+        if len(value) > 1:
+            raise TypeError(f"an optional has one value, not {len(value)}")
+        self._value = value
+
+    def has_value(self) -> bool:
+        return bool(self._value)
+
+    def value(self) -> Value:
+        if not self._value:
+            raise ValueError("optional.none() dereference")
+        return self._value[0]
+
+    def get(self, key: Any) -> "OptionalType":
+        """The item for a key or an index of the value. It is absent when either of them is."""
+        return optional_item(self, key)
+
+    __getitem__ = get
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, OptionalType):
+            return False
+        if not self._value or not other._value:
+            return self._value == other._value
+        return bool(self._value[0] == other._value[0])
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
+
+    def __hash__(self) -> int:
+        return hash(self._value)
+
+    def __repr__(self) -> str:
+        value = ", ".join(repr(value) for value in self._value)
+        return f"{self.__class__.__name__}({value})"
+
+
+def optional_item(container: Value, key: Any) -> OptionalType:
+    """
+    The value of ``container[?key]`` and of ``container.?key``.
+
+    A value that has no items is an error, and so is a key of the wrong type.
+
+    >>> items = ListType([StringType("a")])
+    >>> optional_item(items, IntType(0))
+    OptionalType(StringType('a'))
+    >>> optional_item(items, IntType(1))
+    OptionalType()
+    """
+    if isinstance(container, OptionalType):
+        return (
+            optional_item(container.value(), key)
+            if container.has_value()
+            else container
+        )
+    if isinstance(container, MapType):
+        if not MapType.valid_key_type(key):
+            raise TypeError(f"unsupported key type: {type(key)}")
+        return OptionalType(container[key]) if key in container else OptionalType()
+    if isinstance(container, ListType):
+        if not isinstance(key, (IntType, UintType, DoubleType)):
+            raise TypeError(f"unsupported index type {type(key)} in list")
+        if isinstance(key, DoubleType) and not key.is_integer():
+            raise TypeError(f"unsupported index value {key} in list")
+        index = int(key)
+        return (
+            OptionalType(container[index])
+            if 0 <= index < len(container)
+            else OptionalType()
+        )
+    raise TypeError(f"no such overload: {type(container)} has no items")
+
+
+def is_zero_value(value: Value) -> bool:
+    """
+    Is this the zero value of its type?
+
+    >>> is_zero_value(StringType(""))
+    True
+    >>> is_zero_value(TimestampType("1970-01-01T00:00:00Z"))
+    False
+    >>> is_zero_value(TimestampType("0001-01-01T00:00:00Z"))
+    True
+    """
+    if isinstance(value, TimestampType):
+        return value == TimestampType(1, 1, 1)
+    if value is None:
+        return True
+    return (
+        isinstance(value, (int, float, str, bytes, list, dict, datetime.timedelta))
+        and not value
+    )
 
 
 class PackageType(MapType):

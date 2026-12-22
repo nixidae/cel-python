@@ -2344,3 +2344,73 @@ def test_macro_bad_variable(evaluate_cel, source):
     """The first arguments name variables, so they have to be distinct simple identifiers."""
     with pytest.raises(CELSyntaxError):
         evaluate_cel(source)
+
+
+one = celtypes.OptionalType(celtypes.IntType(1))
+none = celtypes.OptionalType()
+
+# The answers are those of cel-go.
+optional_params = [
+    ("optional.of(1)", one),
+    ("optional.none()", none),
+    ("optional.of(null).hasValue()", True),
+    ("optional.ofNonZeroValue('')", none),
+    ("optional.ofNonZeroValue(timestamp('0001-01-01T00:00:00Z'))", none),
+    ("optional.ofNonZeroValue(type(1)).hasValue()", True),
+    ("type(optional.none()) == optional_type", True),
+    # Selection and index
+    ("{'a': 1}.?a", one),
+    ("{'a': 1}.?b", none),
+    ("{'a': 1}[?'a']", one),
+    ("{'a': 1}[?'b']", none),
+    ("[1][?0]", one),
+    ("[1][?1]", none),
+    ("[1][?-1]", none),
+    ("optional.of({'a': [1]}).a[0]", one),
+    ("optional.of({'a': [1]}).a[5]", none),
+    ("optional.of({'a': [1]}).b[0]", none),
+    ("has({'a': {'b': 1}}.?a.b)", True),
+    ("has({'a': {'b': 1}}.?z.b)", False),
+    # The argument that is not needed is not evaluated.
+    ("optional.of(1).orValue(1 / 0)", 1),
+    ("optional.of(1).or(optional.of(1 / 0))", one),
+    ("optional.none().or(optional.of(1))", one),
+    ("optional.none().optMap(x, 1 / 0)", none),
+    ("optional.of(0).optMap(x, x + 1)", one),
+    ("optional.of(0).optFlatMap(x, [1][?x])", one),
+    # Literals
+    ("[?optional.of(1), ?optional.none(), 2]", [1, 2]),
+    ("{?'a': optional.of(1), ?'b': optional.none(), 'c': 2}", {"a": 1, "c": 2}),
+    ("optional.unwrap([optional.of(1), optional.none()])", [1]),
+    ("[optional.none(), optional.of(1)].unwrapOpt()", [1]),
+]
+
+
+@pytest.mark.parametrize("source, expected", optional_params)
+def test_optional(evaluate_cel, source, expected):
+    assert evaluate_cel(source) == expected
+
+
+optional_error_params = [
+    "optional.none().value()",
+    "optional.none().orValue(1 / 0)",
+    "optional.of(1 / 0)",
+    "optional.of(1).optMap(x, 1 / 0)",
+    "dyn(1).orValue(1)",
+    "dyn(1).hasValue()",
+    "dyn(1).optMap(x, x)",
+    "dyn(1).?a",
+    "[1][?'a']",
+    "[1][?0.5]",
+    "{'a': 1}[?null]",
+    "[?1]",
+    "{?'a': 1}",
+    "optional.unwrap([1])",
+    "optional.unwrap(1)",
+]
+
+
+@pytest.mark.parametrize("source", optional_error_params)
+def test_optional_error(evaluate_cel, source):
+    with pytest.raises(CELEvalError):
+        evaluate_cel(source)

@@ -281,6 +281,11 @@ class DumpAST(lark.visitors.Visitor_Recursive):
             left = self.stack.pop()
             self.stack.append(f"{left}.{right}")
 
+    def member_opt_dot(self, tree: lark.Tree) -> None:
+        right = cast(lark.Token, tree.children[1]).value
+        left = self.stack.pop()
+        self.stack.append(f"{left}.?{right}")
+
     def member_dot_arg(self, tree: lark.Tree) -> None:
         if len(tree.children) == 3:
             exprlist = self.stack.pop()
@@ -294,6 +299,11 @@ class DumpAST(lark.visitors.Visitor_Recursive):
         right = self.stack.pop()
         left = self.stack.pop()
         self.stack.append(f"{left}[{right}]")
+
+    def member_opt_index(self, tree: lark.Tree) -> None:
+        right = self.stack.pop()
+        left = self.stack.pop()
+        self.stack.append(f"{left}[?{right}]")
 
     def member_object(self, tree: lark.Tree) -> None:
         if len(tree.children) == 2:
@@ -354,13 +364,19 @@ class DumpAST(lark.visitors.Visitor_Recursive):
         )
         self.stack.append(items)
 
+    def opt_expr(self, tree: lark.Tree) -> None:
+        self.stack.append(f"?{self.stack.pop()}")
+
     def fieldinits(self, tree: lark.Tree) -> None:
-        names = cast(list[lark.Token], tree.children[::2])
+        names = [
+            f"?{field.children[0]}" if isinstance(field, lark.Tree) else str(field)
+            for field in tree.children[::2]
+        ]
         values = cast(list[lark.Token], tree.children[1::2])
         assert len(names) == len(values)
         pairs = reversed(
             list(  # noqa: C400
-                (n.value, self.stack.pop()) for n, v in zip(names, values)
+                (n, self.stack.pop()) for n in reversed(names)
             )
         )
         items = ", ".join(f"{n}: {v}" for n, v in pairs)

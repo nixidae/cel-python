@@ -508,6 +508,83 @@ def bool_ne(a: Result, b: Result) -> Result:
     return boolean(operator.ne)(a, b)
 
 
+def optional_type(value: Result) -> celpy.celtypes.OptionalType:
+    """The receiver of a function of an optional."""
+    if not isinstance(value, celpy.celtypes.OptionalType):
+        raise TypeError(f"no such overload: {type(value)} is not an optional")
+    return value
+
+
+def optional_of(value: celpy.celtypes.Value) -> Result:
+    return celpy.celtypes.OptionalType(value)
+
+
+def optional_none() -> Result:
+    return celpy.celtypes.OptionalType()
+
+
+def optional_of_non_zero_value(value: celpy.celtypes.Value) -> Result:
+    if celpy.celtypes.is_zero_value(value):
+        return celpy.celtypes.OptionalType()
+    return celpy.celtypes.OptionalType(value)
+
+
+def optional_unwrap(values: Result) -> Result:
+    """The values in a list of optionals, without the absent ones."""
+    if not isinstance(values, celpy.celtypes.ListType):
+        raise TypeError(f"no such overload: {type(values)} is not a list")
+    optionals = [optional_type(item) for item in values]
+    return celpy.celtypes.ListType([o.value() for o in optionals if o.has_value()])
+
+
+def optional_has_value(value: Result) -> Result:
+    return celpy.celtypes.BoolType(optional_type(value).has_value())
+
+
+def optional_value(value: Result) -> Result:
+    return optional_type(value).value()
+
+
+def optional_select(member: Result, name: str) -> Result:
+    """The value of ``member.?name``."""
+    if isinstance(member, CELEvalError):
+        return member
+    if isinstance(member, NameContainer):
+        return (
+            celpy.celtypes.OptionalType(member[name].value)
+            if name in member
+            else celpy.celtypes.OptionalType()
+        )
+    if isinstance(member, celpy.celtypes.MessageType):
+        # A field that the message does not declare is an error.
+        member.get(name)
+    return celpy.celtypes.optional_item(
+        cast(celpy.celtypes.Value, member), celpy.celtypes.StringType(name)
+    )
+
+
+def optional_index(member: Result, key: Result) -> Result:
+    """The value of ``member[?key]``."""
+    if isinstance(member, CELEvalError):
+        return member
+    if isinstance(key, CELEvalError):
+        return key
+    return celpy.celtypes.optional_item(cast(celpy.celtypes.Value, member), key)
+
+
+def optional_element(value: Result) -> list[Result]:
+    """What ``[?value]`` puts in a list: the value, or nothing when it is absent."""
+    if isinstance(value, CELEvalError):
+        return [value]
+    optional = optional_type(value)
+    return [optional.value()] if optional.has_value() else []
+
+
+def optional_entry(key: Any, value: Result) -> list[tuple[Any, Result]]:
+    """What ``{?key: value}`` puts in a map: the entry, or nothing when the value is absent."""
+    return [(key, item) for item in optional_element(value)]
+
+
 # User-defined functions can override items in this mapping.
 base_functions: dict[str, CELFunction] = {
     "!_": celpy.celtypes.logical_not,
@@ -567,6 +644,17 @@ base_functions: dict[str, CELFunction] = {
     "string": celpy.celtypes.StringType,
     "timestamp": celpy.celtypes.TimestampType,
     "uint": celpy.celtypes.UintType,
+    # Optional types. See :py:data:`member_macros` for the functions that do not evaluate each argument.
+    "_?._": optional_select,
+    "_[?_]": optional_index,
+    "optional_type": celpy.celtypes.OptionalType,
+    "optional.of": optional_of,
+    "optional.none": optional_none,
+    "optional.ofNonZeroValue": optional_of_non_zero_value,
+    "optional.unwrap": optional_unwrap,
+    "unwrapOpt": optional_unwrap,
+    "hasValue": optional_has_value,
+    "value": optional_value,
 }
 
 
@@ -2219,6 +2307,8 @@ class Evaluator(lark.visitors.Interpreter[Result]):
             except KeyError:
                 err = f"no such member in mapping: {property_name!r}"
                 result_value = CELEvalError(err, KeyError, None, tree=tree)
+        elif isinstance(member, celpy.celtypes.OptionalType):
+            result_value = self.optional_eval("_?._", tree, member, property_name)
         else:
             err = f"{member!r} with type: '{type(member)}' does not support field selection"
             result_value = CELEvalError(err, TypeError, None, tree=tree)
@@ -2316,6 +2406,8 @@ class Evaluator(lark.visitors.Interpreter[Result]):
         func = self.activation.resolve_function("_[_]")
         values = self.visit_children(tree)
         member, index = values
+        if isinstance(member, celpy.celtypes.OptionalType):
+            return self.optional_eval("_[?_]", tree, member, index)
         try:
             return func(member, index)
         except TypeError as ex:
@@ -2337,6 +2429,49 @@ class Evaluator(lark.visitors.Interpreter[Result]):
             value = CELEvalError("invalid_argument", ex.__class__, ex.args, tree=tree)
             value.__cause__ = ex
             return value
+
+    @trace
+    def member_opt_dot(self, tree: lark.Tree) -> Result:
+        """
+        member_opt_dot : member "." "?" IDENT
+
+        An optional with the field, or ``optional.none()`` when there is no such field.
+        """
+        member_tree, name_token = cast(tuple[lark.Tree, lark.Token], tree.children)
+        member = self.visit(member_tree)
+        return self.optional_eval("_?._", tree, member, name_token.value)
+
+    @trace
+    def member_opt_index(self, tree: lark.Tree) -> Result:
+        """
+        member_opt_index : member "[" "?" expr "]"
+
+        An optional with the item, or ``optional.none()`` when there is no such item.
+        """
+        member, index = self.visit_children(tree)
+        return self.optional_eval("_[?_]", tree, member, index)
+
+    def optional_eval(
+        self, op_name: str, tree: lark.Tree, member: Result, key: Any
+    ) -> Result:
+        """Look up a field or an item that may be absent. Only a wrong type is an error."""
+        func = self.activation.resolve_function(op_name)
+        try:
+            return cast(CELFunction, func)(member, key)
+        except (TypeError, KeyError) as ex:
+            self.logger.debug("%s(%s, %s) --> %s", op_name, member, key, ex)
+            value = CELEvalError("no such overload", ex.__class__, ex.args, tree=tree)
+            value.__cause__ = ex
+            return value
+
+    @trace
+    def opt_expr(self, tree: lark.Tree) -> Result:
+        """
+        opt_expr       : "?" expr
+
+        The value is an optional. The list or the map that this is in unwraps it.
+        """
+        return self.visit_children(tree)[0]
 
     @trace
     def member_object(self, tree: lark.Tree) -> Result:
@@ -2599,8 +2734,20 @@ class Evaluator(lark.visitors.Interpreter[Result]):
     def exprlist(self, tree: lark.Tree) -> Result:
         """
         exprlist       : expr ("," expr)*
+
+        The items of a list may be optional: ``[?expr]``.
         """
-        values = self.visit_children(tree)
+        values: list[Result] = []
+        for item, value in zip(tree.children, self.visit_children(tree)):
+            if isinstance(item, lark.Tree) and item.data == "opt_expr":
+                try:
+                    values.extend(optional_element(value))
+                except TypeError as ex:
+                    return CELEvalError(
+                        "no such overload", ex.__class__, ex.args, tree=tree
+                    )
+            else:
+                values.append(value)
         errors = (v for v in values if isinstance(v, CELEvalError))
         try:
             return next(errors)
@@ -2623,15 +2770,22 @@ class Evaluator(lark.visitors.Interpreter[Result]):
         """
         fields: dict[str, Any] = {}
         pairs = cast(
-            Iterable[tuple[lark.Token, lark.Tree]],
+            Iterable[tuple[lark.Token | lark.Tree, lark.Tree]],
             zip(tree.children[0::2], tree.children[1::2]),
         )
         for ident_node, expr_node in pairs:
-            ident = ident_node.value
-            expr = cast(celpy.celtypes.Value, self.visit_children(expr_node)[0])
+            value = self.visit_children(expr_node)[0]
+            optional = isinstance(ident_node, lark.Tree)
+            ident = str(
+                ident_node.children[0]
+                if isinstance(ident_node, lark.Tree)
+                else ident_node
+            )
             if ident in fields:
                 raise ValueError(f"Duplicate field label {ident!r}")
-            fields[ident] = expr
+            fields.update(
+                optional_entry(ident, value) if optional else [(ident, value)]
+            )
         return celpy.celtypes.MessageType(**fields)
 
     @trace
@@ -2656,11 +2810,16 @@ class Evaluator(lark.visitors.Interpreter[Result]):
         # Not sure if this cast is sensible. Should a CELEvalError propagate up from the
         # sub-expressions? See the error check in :py:func:`exprlist`.
         keys_values = cast(list[celpy.celtypes.Value], self.visit_children(tree))
-        pairs = zip(keys_values[0::2], keys_values[1::2])
-        for key, value in pairs:
-            if key in result_value:
-                raise ValueError(f"Duplicate key {key!r}")
-            result_value[key] = value
+        for key_tree, key, value in zip(
+            tree.children[0::2], keys_values[0::2], keys_values[1::2]
+        ):
+            entries: list[tuple[Any, Any]] = [(key, value)]
+            if cast(lark.Tree, key_tree).data == "opt_expr":
+                entries = optional_entry(key, value)
+            for name, item in entries:
+                if name in result_value:
+                    raise ValueError(f"Duplicate key {name!r}")
+                result_value[name] = item
 
         return result_value
 
@@ -2834,9 +2993,12 @@ def macro_has(
     if isinstance(member, NameContainer):
         return celpy.celtypes.BoolType(name in member)
     if not isinstance(member, celpy.celtypes.MapType):
-        return CELEvalError(
-            "no such overload", TypeError, (f"{type(member)} has no fields",)
-        )
+        # An optional, or a type error.
+        select = cast(CELFunction, activation.resolve_function("_?._"))
+        value = result(activation, lambda activation: select(member, name))
+        if isinstance(value, CELEvalError):
+            return value
+        return optional_has_value(value)
     field = result(activation, lambda activation: member.get(name))
     return celpy.celtypes.BoolType(not isinstance(field, CELEvalError))
 
@@ -3053,6 +3215,73 @@ def macro_reduce(
     return value
 
 
+def macro_optional(
+    activation: Activation, cel_gen: MacroExpression
+) -> celpy.celtypes.OptionalType | CELEvalError:
+    """The optional that a macro applies to."""
+    member = result(activation, cel_gen)
+    if isinstance(member, (celpy.celtypes.OptionalType, CELEvalError)):
+        return member
+    return CELEvalError(
+        "no such overload", TypeError, (f"{type(member)} is not an optional",)
+    )
+
+
+def macro_optional_or(
+    activation: Activation,
+    bind_variables: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """The results of optional.or(expr): this optional when it has a value, else expr."""
+    member = macro_optional(activation, cel_gen)
+    if isinstance(member, CELEvalError) or member.has_value():
+        return member
+    return result(activation, cel_expr)
+
+
+def macro_optional_or_value(
+    activation: Activation,
+    bind_variables: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """The results of optional.orValue(expr): the value when there is one, else expr."""
+    member = macro_optional(activation, cel_gen)
+    if isinstance(member, CELEvalError):
+        return member
+    return member.value() if member.has_value() else result(activation, cel_expr)
+
+
+def macro_optional_flat_map(
+    activation: Activation,
+    bind_variable: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """The results of optional.optFlatMap(v, expr), where expr is an optional."""
+    member = macro_optional(activation, cel_gen)
+    if isinstance(member, CELEvalError) or not member.has_value():
+        return member
+    return macro_eval(activation, cel_expr, **{bind_variable: member.value()})
+
+
+def macro_optional_map(
+    activation: Activation,
+    bind_variable: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """The results of optional.optMap(v, expr): an optional of expr when there is a value."""
+    member = macro_optional(activation, cel_gen)
+    if isinstance(member, CELEvalError) or not member.has_value():
+        return member
+    value = macro_eval(activation, cel_expr, **{bind_variable: member.value()})
+    if isinstance(value, CELEvalError):
+        return value
+    return celpy.celtypes.OptionalType(cast(celpy.celtypes.Value, value))
+
+
 class Macro(NamedTuple):
     """
     A macro of the form ``member.name(variables..., expressions...)``.
@@ -3085,6 +3314,11 @@ member_macros: dict[tuple[str, int], Macro] = {
     ("transformMap", 4): Macro(macro_transform_map_filter, variables=2),
     ("transformMapEntry", 3): Macro(macro_transform_map_entry, variables=2),
     ("transformMapEntry", 4): Macro(macro_transform_map_entry_filter, variables=2),
+    # Optional types. The argument of or() and orValue() is evaluated only when it is needed.
+    ("or", 1): Macro(macro_optional_or, variables=0),
+    ("orValue", 1): Macro(macro_optional_or_value, variables=0),
+    ("optMap", 2): Macro(macro_optional_map),
+    ("optFlatMap", 2): Macro(macro_optional_flat_map),
     # Extensions to CEL...
     ("reduce", 4): Macro(macro_reduce, variables=2),
 }
@@ -3631,6 +3865,40 @@ class Phase1Transpiler(lark.visitors.Visitor_Recursive):
             expr=expr.transpiled,
         )
 
+    def member_opt_dot(self, tree: TranspilerTree) -> None:
+        """
+        member_opt_dot : member "." "?" IDENT
+        """
+        member, name = cast(tuple[TranspilerTree, lark.Token], tree.children)
+        tree.transpiled = (
+            f"{self.func_name('_?._')}({member.transpiled}, {name.value!r})"
+        )
+
+    def member_opt_index(self, tree: TranspilerTree) -> None:
+        """
+        member_opt_index : member "[" "?" expr "]"
+        """
+        member, expr = cast(tuple[TranspilerTree, TranspilerTree], tree.children)
+        tree.transpiled = (
+            f"{self.func_name('_[?_]')}({member.transpiled}, {expr.transpiled})"
+        )
+
+    def opt_expr(self, tree: TranspilerTree) -> None:
+        """
+        opt_expr       : "?" expr
+
+        This is an item of a list. The key of a map uses the expression in it.
+        """
+        expr = cast(TranspilerTree, tree.children[0])
+        tree.transpiled = f"*celpy.evaluation.optional_element({expr.transpiled})"
+
+    @staticmethod
+    def entry(key: str, value: str, optional: bool) -> str:
+        """An entry in the list that makes a map or a message."""
+        if optional:
+            return f"*celpy.evaluation.optional_entry({key}, {value})"
+        return f"({key}, {value})"
+
     def member_object(self, tree: TranspilerTree) -> None:
         """
         member_object  : member "{" [fieldinits] "}"
@@ -3767,29 +4035,34 @@ class Phase1Transpiler(lark.visitors.Visitor_Recursive):
         """
         fieldinits     : IDENT ":" expr ("," IDENT ":" expr)*
         """
-        idents = [
-            cast(lark.Token, c).value
-            for c in cast(Sequence[TranspilerTree], tree.children)[::2]
-        ]
-        exprs = [
-            c.transpiled for c in cast(Sequence[TranspilerTree], tree.children)[1::2]
-        ]
-        assert len(idents) == len(exprs), "Invalid AST"
-        items = ", ".join(f"('{n}', {v})" for n, v in zip(idents, exprs))
+        fields = tree.children[::2]
+        exprs = cast(Sequence[TranspilerTree], tree.children)[1::2]
+        assert len(fields) == len(exprs), "Invalid AST"
+        items = ", ".join(
+            self.entry(repr(str(field.children[0])), expr.transpiled, optional=True)
+            if isinstance(field, lark.Tree)
+            else self.entry(repr(field.value), expr.transpiled, optional=False)
+            for field, expr in zip(fields, exprs)
+        )
         tree.transpiled = items
 
     def mapinits(self, tree: TranspilerTree) -> None:
         """
         mapinits       : expr ":" expr ("," expr ":" expr)*
         """
-        keys = [
-            c.transpiled for c in cast(Sequence[TranspilerTree], tree.children)[::2]
-        ]
-        values = [
-            c.transpiled for c in cast(Sequence[TranspilerTree], tree.children)[1::2]
-        ]
+        keys = cast(Sequence[TranspilerTree], tree.children)[::2]
+        values = cast(Sequence[TranspilerTree], tree.children)[1::2]
         assert len(keys) == len(values)
-        items = ", ".join(f"({k}, {v})" for k, v in zip(keys, values))
+        items = ", ".join(
+            self.entry(
+                cast(TranspilerTree, key.children[0]).transpiled,
+                value.transpiled,
+                optional=True,
+            )
+            if key.data == "opt_expr"
+            else self.entry(key.transpiled, value.transpiled, optional=False)
+            for key, value in zip(keys, values)
+        )
         tree.transpiled = items
 
     def literal(self, tree: TranspilerTree) -> None:
