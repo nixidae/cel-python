@@ -2497,3 +2497,71 @@ def test_mapinits_bad():
     evaluator_0 = Evaluator(tree, activation=Mock())
     with pytest.raises(ValueError):
         evaluator_0.mapinits(tree)
+
+
+conversion_params = [
+    (convert_int, "+42", celtypes.IntType(42)),
+    (convert_int, -1.9, celtypes.IntType(-1)),
+    (convert_int, celtypes.UintType(42), celtypes.IntType(42)),
+    (convert_int, celtypes.TimestampType("1969-12-31T23:59:59.5Z"), celtypes.IntType(-1)),
+    (convert_uint, "42", celtypes.UintType(42)),
+    (convert_uint, 1.9, celtypes.UintType(1)),
+    (convert_double, "0x1p4", celtypes.DoubleType(16.0)),
+    (convert_double, celtypes.IntType(1), celtypes.DoubleType(1.0)),
+    (convert_double, "-Infinity", celtypes.DoubleType("-inf")),
+    (convert_bool, "T", celtypes.BoolType(True)),
+    (convert_bool, "0", celtypes.BoolType(False)),
+    (convert_bytes, "\u00e9", celtypes.BytesType(b"\xc3\xa9")),
+    (convert_string, celtypes.BoolType(False), "false"),
+    (convert_string, celtypes.DoubleType(1e6), "1e+06"),
+    (convert_string, celtypes.DoubleType(-1.5e-7), "-1.5e-07"),
+    (convert_string, celtypes.DoubleType("inf"), "+Inf"),
+    (convert_string, celtypes.DoubleType("-inf"), "-Inf"),
+    (convert_string, celtypes.UintType(1), "1"),
+]
+
+
+@pytest.mark.parametrize("function, value, expected", conversion_params)
+def test_conversion(function, value, expected):
+    result = function(value)
+    assert result == expected
+    assert function(result) == expected
+
+
+conversion_error_params = [
+    (convert_int, ["0x10", " 1", "1_0", "\u0661", "", "1.5"]),
+    (convert_int, [2.0**63, -(2.0**63), float("nan"), float("inf")]),
+    (convert_uint, ["-1", "+1", "0x10", "1u", -0.5, -1, 2.0**64]),
+    (convert_double, ["1e400", " 1", "", "0x10", "1,5", "-nan"]),
+    (convert_bool, ["yes", "tRue", ""]),
+    (convert_string, [b"\xff"]),
+]
+
+
+@pytest.mark.parametrize(
+    "function, value", [(f, value) for f, values in conversion_error_params for value in values]
+)
+def test_conversion_error(function, value):
+    with pytest.raises(ValueError):
+        function(value)
+
+
+@pytest.mark.parametrize(
+    "function",
+    [convert_int, convert_uint, convert_double, convert_bool, convert_bytes, convert_string],
+)
+def test_conversion_no_overload(function):
+    """The constructors of the types accept some of these."""
+    values = [None, celtypes.ListType([celtypes.IntType(1)]), celtypes.MapType()]
+    if function not in (convert_bool, convert_string):
+        values.append(celtypes.BoolType(True))
+    for value in values:
+        with pytest.raises(TypeError):
+            function(value)
+
+
+def test_conversion_function_is_the_type():
+    """A call converts, and the name is still the type."""
+    env = celpy.Environment()
+    program = env.program(env.compile("int('42') == 42 && int == type(1)"))
+    assert program.evaluate({}) == celtypes.BoolType(True)

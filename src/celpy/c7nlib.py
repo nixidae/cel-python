@@ -297,7 +297,7 @@ from pendulum import parse as parse_date
 
 from celpy import InterpretedRunner, celtypes
 from celpy.adapter import json_to_cel
-from celpy.evaluation import Annotation, Context, Evaluator
+from celpy.evaluation import Annotation, Context, Evaluator, convert_int
 
 logger = logging.getLogger(f"celpy.{__name__}")
 
@@ -375,6 +375,17 @@ def key(source: celtypes.ListType, target: celtypes.StringType) -> celtypes.Valu
         return cast(celtypes.MapType, next(matches)).get(value)
     except StopIteration:
         return None
+
+
+def integer(value: Any) -> celtypes.Value:
+    """
+    The ``int()`` function of a policy.
+
+    The ``integer`` value type of C7N ignores the spaces around a number. CEL's ``int()`` does not.
+    """
+    if isinstance(value, str):
+        value = celtypes.StringType(value.strip())
+    return cast(celtypes.Value, convert_int(value))
 
 
 def glob(text: celtypes.StringType, pattern: celtypes.StringType) -> celtypes.BoolType:
@@ -1640,6 +1651,7 @@ FUNCTIONS: dict[str, ExtFunction] = {
         # etc.
     ]
 }
+FUNCTIONS["int"] = cast(ExtFunction, integer)
 
 
 class C7N_Interpreted_Runner(InterpretedRunner):

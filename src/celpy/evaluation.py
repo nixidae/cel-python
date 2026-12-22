@@ -52,11 +52,13 @@ during evaluation. It's a union of the :py:class:`celpy.celtypes.CELTypes` type 
 
 import collections
 import logging
+import math
 import operator
 import os
 import re
 import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Sized
+from decimal import Decimal
 from functools import reduce, wraps
 from re import Match
 from string import Template
@@ -492,6 +494,176 @@ def bool_eq(a: Result, b: Result) -> Result:
 
 def bool_ne(a: Result, b: Result) -> Result:
     return boolean(operator.ne)(a, b)
+
+
+# The conversion functions have the name of a type, and the name is also the value ``type(x)`` gives.
+# So ``base_functions`` has the type, and a call of it uses the function in :py:data:`conversion_functions`.
+# The constructors of the types accept more, for the benefit of Python code.
+
+
+def _no_conversion(name: str, value: Result) -> TypeError:
+    return TypeError(f"no such overload: {name}({type(value)})")
+
+
+def convert_int(value: Result) -> Result:
+    """
+    CEL ``int()``.
+
+    >>> convert_int(celpy.celtypes.StringType("-42"))
+    IntType(-42)
+    >>> convert_int(celpy.celtypes.DoubleType(-1.9))
+    IntType(-1)
+    """
+    if isinstance(value, celpy.celtypes.MessageType):
+        return celpy.celtypes.IntType(value)
+    if isinstance(value, str):
+        if not re.fullmatch(r"[+-]?[0-9]+", value):
+            raise ValueError(f"invalid int {value!r}")
+        return celpy.celtypes.IntType(int(value))
+    if isinstance(value, float):
+        if not -(2.0**63) < value < 2.0**63:
+            raise ValueError("integer overflow")
+        return celpy.celtypes.IntType(value)
+    if isinstance(value, celpy.celtypes.TimestampType):
+        # The seconds before 1970 round down too.
+        return celpy.celtypes.IntType(math.floor(value.timestamp()))
+    if isinstance(value, int) and not isinstance(
+        value, (bool, celpy.celtypes.BoolType)
+    ):
+        return celpy.celtypes.IntType(value)
+    raise _no_conversion("int", value)
+
+
+def convert_uint(value: Result) -> Result:
+    """CEL ``uint()``."""
+    if isinstance(value, celpy.celtypes.MessageType):
+        return celpy.celtypes.UintType(value)
+    if isinstance(value, str):
+        if not re.fullmatch(r"[0-9]+", value):
+            raise ValueError(f"invalid uint {value!r}")
+        return celpy.celtypes.UintType(int(value))
+    if isinstance(value, float):
+        if not 0.0 <= value < 2.0**64:
+            raise ValueError("unsigned integer overflow")
+        return celpy.celtypes.UintType(value)
+    if isinstance(value, int) and not isinstance(
+        value, (bool, celpy.celtypes.BoolType)
+    ):
+        return celpy.celtypes.UintType(value)
+    raise _no_conversion("uint", value)
+
+
+def convert_double(value: Result) -> Result:
+    """
+    CEL ``double()``.
+
+    >>> convert_double(celpy.celtypes.StringType("1e3"))
+    DoubleType(1000.0)
+    >>> convert_double(celpy.celtypes.StringType("0x1p4"))
+    DoubleType(16.0)
+    """
+    if isinstance(value, celpy.celtypes.MessageType):
+        return celpy.celtypes.DoubleType(value)
+    if isinstance(value, str):
+        # Python accepts spaces, digits of other scripts, and a NaN with a sign.
+        if re.search(r"[^!-~]|^[+-]nan$", value, re.IGNORECASE):
+            raise ValueError(f"invalid double {value!r}")
+        is_hex = re.match(r"[+-]?0[xX].*[pP]", value)
+        number = float.fromhex(value) if is_hex else float(value)
+        if math.isinf(number) and "inf" not in value.lower():
+            raise ValueError(f"double overflow {value!r}")
+        return celpy.celtypes.DoubleType(number)
+    if isinstance(value, (int, float)) and not isinstance(
+        value, (bool, celpy.celtypes.BoolType)
+    ):
+        return celpy.celtypes.DoubleType(value)
+    raise _no_conversion("double", value)
+
+
+def convert_bool(value: Result) -> Result:
+    """CEL ``bool()``."""
+    if isinstance(value, celpy.celtypes.MessageType):
+        return celpy.celtypes.BoolType(value)
+    if isinstance(value, str):
+        if value in {"1", "t", "T", "true", "TRUE", "True"}:
+            return celpy.celtypes.BoolType(True)
+        if value in {"0", "f", "F", "false", "FALSE", "False"}:
+            return celpy.celtypes.BoolType(False)
+        raise ValueError(f"invalid bool {value!r}")
+    if isinstance(value, (bool, celpy.celtypes.BoolType)):
+        return celpy.celtypes.BoolType(value)
+    raise _no_conversion("bool", value)
+
+
+def convert_bytes(value: Result) -> Result:
+    """CEL ``bytes()``."""
+    if isinstance(value, (str, bytes, celpy.celtypes.MessageType)):
+        return celpy.celtypes.BytesType(cast(bytes, value))
+    raise _no_conversion("bytes", value)
+
+
+def double_text(value: float) -> str:
+    """
+    The shortest text for a double, in the format of cel-go.
+
+    >>> [double_text(d) for d in (1.0, 100000.0, 1000000.0, 0.0001, 0.00001, -0.0)]
+    ['1', '100000', '1e+06', '0.0001', '1e-05', '-0']
+    >>> [double_text(float(d)) for d in ("nan", "inf", "-inf")]
+    ['NaN', '+Inf', '-Inf']
+    """
+    # A CEL double compares only with a CEL double.
+    value = float(value)
+    if math.isnan(value):
+        return "NaN"
+    if math.isinf(value):
+        return "+Inf" if value > 0 else "-Inf"
+    sign, digit_tuple, exponent = Decimal(float.__repr__(value)).as_tuple()
+    digits = "".join(str(d) for d in digit_tuple).rstrip("0") or "0"
+    # The power of ten of the first digit.
+    power = len(digit_tuple) + cast(int, exponent) - 1 if value else 0
+    if -4 <= power < 6:
+        if power < 0:
+            text = f"0.{'0' * (-power - 1)}{digits}"
+        else:
+            whole = digits[: power + 1].ljust(power + 1, "0")
+            fraction = digits[power + 1 :]
+            text = f"{whole}.{fraction}" if fraction else whole
+    else:
+        mantissa = f"{digits[0]}.{digits[1:]}" if digits[1:] else digits
+        text = f"{mantissa}e{'-' if power < 0 else '+'}{abs(power):02}"
+    return f"-{text}" if sign else text
+
+
+def convert_string(value: Result) -> Result:
+    """
+    CEL ``string()``.
+
+    >>> convert_string(celpy.celtypes.BoolType(True))
+    StringType('true')
+    >>> convert_string(celpy.celtypes.DoubleType(1.0))
+    StringType('1')
+    """
+    if isinstance(value, (str, bytes, celpy.celtypes.MessageType)):
+        return celpy.celtypes.StringType(cast(str, value))
+    if isinstance(value, (bool, celpy.celtypes.BoolType)):
+        return celpy.celtypes.StringType("true" if value else "false")
+    if isinstance(value, float):
+        return celpy.celtypes.StringType(double_text(value))
+    if isinstance(
+        value, (int, celpy.celtypes.TimestampType, celpy.celtypes.DurationType)
+    ):
+        return celpy.celtypes.StringType(str(value))
+    raise _no_conversion("string", value)
+
+
+conversion_functions: dict[Any, CELFunction] = {
+    celpy.celtypes.BoolType: convert_bool,
+    celpy.celtypes.BytesType: convert_bytes,
+    celpy.celtypes.DoubleType: convert_double,
+    celpy.celtypes.IntType: convert_int,
+    celpy.celtypes.StringType: convert_string,
+    celpy.celtypes.UintType: convert_uint,
+}
 
 
 # User-defined functions can override items in this mapping.
@@ -1542,6 +1714,8 @@ class Evaluator(lark.visitors.Interpreter[Result]):
             for expr in list_exprlist:
                 if isinstance(expr, CELEvalError):
                     return expr
+            if isinstance(function, type):
+                function = conversion_functions.get(function, function)
             return function(*list_exprlist)
         except ValueError as ex:
             value = CELEvalError(
@@ -3139,6 +3313,8 @@ class Phase1Transpiler(lark.visitors.Visitor_Recursive):
             func = self.activation.resolve_function(label)
         except KeyError:
             return f"CELEvalError('unbound function', KeyError, ({label!r},))"
+        if isinstance(func, type):
+            func = conversion_functions.get(func, func)
         module = {"_operator": "operator"}.get(func.__module__, func.__module__)
         return f"{module}.{func.__qualname__}"
 

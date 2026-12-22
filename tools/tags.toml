@@ -150,7 +150,6 @@ not_ne_double_nan = "@wip"
 timestamp = "@wip"
 
 [conversions.int]
-double_int_min_range = "@wip"
 [dynamic.any]
 literal = "@wip"
 

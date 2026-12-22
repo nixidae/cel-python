@@ -209,7 +209,6 @@ Scenario: int/double_int_max_range
     When CEL expression 'int(9223372036854775807.0)' is evaluated
     Then eval_error is 'range'
 
-@wip
 Scenario: int/double_int_min_range
           The double(-2^63) cast produces a floating point value outside the int
           range
