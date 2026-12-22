@@ -2889,6 +2889,60 @@ def macro_reduce(
     return value
 
 
+# The types that have an order.
+ORDERED = (
+    celpy.celtypes.BoolType,
+    celpy.celtypes.BytesType,
+    celpy.celtypes.DoubleType,
+    celpy.celtypes.DurationType,
+    celpy.celtypes.IntType,
+    celpy.celtypes.StringType,
+    celpy.celtypes.TimestampType,
+    celpy.celtypes.UintType,
+)
+
+
+def sort_by_keys(
+    items: Sequence[celpy.celtypes.Value], keys: Sequence[celpy.celtypes.Value]
+) -> Result:
+    """
+    The items in the order of their keys. All keys have the same type.
+
+    >>> sort_by_keys(["a", "b"], [celpy.celtypes.IntType(2), celpy.celtypes.IntType(1)])
+    ListType(['b', 'a'])
+    """
+    if keys and not isinstance(keys[0], ORDERED):
+        return CELEvalError("list elements must be comparable", TypeError, ())
+    if len({type(key) for key in keys}) > 1:
+        return CELEvalError("list elements must have the same type", TypeError, ())
+    order = sorted(range(len(keys)), key=lambda index: cast(Any, keys[index]))
+    return celpy.celtypes.ListType([items[index] for index in order])
+
+
+def macro_sort_by(
+    activation: Activation,
+    bind_variable: str,
+    cel_expr: MacroExpression,
+    cel_gen: MacroExpression,
+) -> Result:
+    """
+    The results of a source.sortBy(v, expr) macro, of the ``lists`` extension library.
+
+    For example, ``[3, 1, 2].sortBy(i, -i)`` is ``[3, 2, 1]``.
+    """
+    items = result(activation, cel_gen)
+    if isinstance(items, CELEvalError):
+        return items
+    if not isinstance(items, list):
+        return CELEvalError(
+            "no such overload", TypeError, (f"{type(items)} is not a list",)
+        )
+    keys = macro_map(activation, bind_variable, cel_expr, lambda activation: items)
+    if isinstance(keys, CELEvalError):
+        return keys
+    return sort_by_keys(items, cast(celpy.celtypes.ListType, keys))
+
+
 class Macro(NamedTuple):
     """
     A macro of the form ``member.name(variables..., expressions...)``.
@@ -2912,6 +2966,7 @@ member_macros: dict[tuple[str, int], Macro] = {
     ("exists_one", 2): Macro(macro_exists_one),
     # Extensions to CEL...
     ("reduce", 4): Macro(macro_reduce, variables=2),
+    ("sortBy", 2): Macro(macro_sort_by),
 }
 
 

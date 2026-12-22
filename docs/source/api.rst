@@ -69,3 +69,5 @@ The following modules are described here:
 ..  automodule:: celpy.ext
 
 ..  automodule:: celpy.ext.strings
+
+..  automodule:: celpy.ext.lists
