@@ -2509,6 +2509,17 @@ def test_mapinits_good():
     )
 
 
+def test_mapinits_error():
+    """An error in a key or in a value is the result."""
+    error = CELEvalError("error")
+    name = celtypes.StringType("name")
+    tree = lark.Tree(data="mapinits", children=[])
+    evaluator_0 = Evaluator(tree, activation=Mock())
+    for keys_values in ([name, error], [error, name]):
+        evaluator_0.visit_children = Mock(return_value=keys_values)
+        assert evaluator_0.mapinits(tree) is error
+
+
 def test_mapinits_bad():
     tree = lark.Tree(
         data="mapinits",

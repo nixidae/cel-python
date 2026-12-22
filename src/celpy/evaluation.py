@@ -2739,15 +2739,14 @@ class Evaluator(lark.visitors.Interpreter[Result]):
         Extract the key expr's and value expr's to a list of pairs.
         This raises an exception on a duplicate key.
 
-        .. TODO:: CEL question.
-
-            Is ``{'a': 1, 'b': 2/0}['a']`` a meaningful result in CEL?
-            Or is this an error because the entire member object is erroneous?
-
+        An error in any key or value is the result, whether or not the map's user needs it.
+        ``{'a': 1, 'b': 2/0}['a']`` is an error in cel-go.
         """
-        # Not sure if this cast is sensible. Should a CELEvalError propagate up from the
-        # sub-expressions? See the error check in :py:func:`exprlist`.
-        keys_values = cast(list[celpy.celtypes.Value], self.visit_children(tree))
+        values = self.visit_children(tree)
+        for value in values:
+            if isinstance(value, CELEvalError):
+                return value
+        keys_values = cast(list[celpy.celtypes.Value], values)
         return celpy.celtypes.MapType(list(zip(keys_values[0::2], keys_values[1::2])))
 
 
