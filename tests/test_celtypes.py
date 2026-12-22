@@ -491,8 +491,9 @@ def test_timestamp_type():
     assert ts_1 == ts_1_m
     with pytest.raises(ValueError):
         TimestampType("2009-02-13T23:31:xyZ")
+    assert TimestampType(IntType(1234567890)) == ts_1
     with pytest.raises(TypeError):
-        TimestampType(IntType(42))
+        TimestampType(BoolType(True))
     assert repr(ts_1) == repr(ts_1_m)
     assert str(ts_1) == "2009-02-13T23:31:30Z"
     assert TimestampType(2009, 2, 13, 23, 31, 0) + DurationType("30s") == ts_1
@@ -621,3 +622,49 @@ def test_message_type():
     assert mt_2["value"] == IntType(42)
     with pytest.raises(TypeError):
         MessageType("not", "good")
+
+
+def test_timestamp_nanoseconds():
+    ts = TimestampType("2020-01-01T00:00:00.999999999Z")
+    assert (ts.microsecond, ts.nanosecond) == (999999, 999)
+    assert str(ts) == "2020-01-01T00:00:00.999999999Z"
+    assert str(TimestampType("2020-01-01T00:00:00.1234567891Z")).endswith(".123456789Z")
+    second = TimestampType("2020-01-01T00:00:01Z")
+    ns = DurationType("1ns")
+    assert ts + ns == ns + ts == second
+    assert second - ns == ts
+    assert second - ts == ns
+    assert str(TimestampType(ts)) == str(ts)
+    earlier = TimestampType("2020-01-01T00:00:00.999999998Z")
+    assert earlier < ts and earlier <= ts and ts > earlier and ts >= earlier
+    assert earlier != ts and not earlier == ts and not earlier >= ts
+    assert ts <= ts and ts >= ts and not ts < ts and not ts > ts
+    assert hash(ts) == hash(TimestampType(ts))
+    assert not ts == datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc)
+    with pytest.raises(TypeError):
+        ts < ns
+
+
+def test_duration_nanoseconds():
+    ns = DurationType("1ns")
+    second = DurationType("1s")
+    assert str(ns) == "0.000000001s"
+    assert str(second - ns) == "0.999999999s"
+    assert str(ns - second) == str(-(second - ns)) == "-0.999999999s"
+    assert str(DurationType(1, nanos=500)) == "1.0000005s"
+    assert DurationType("1.9ns") == ns
+    assert DurationType("1\u00b5s") == DurationType("1\u03bcs") == DurationType("1000ns")
+    assert ns < DurationType("2ns") and ns <= ns and DurationType("2ns") > ns and ns >= ns
+    assert ns != DurationType("2ns")
+    assert hash(ns) == hash(DurationType(ns))
+    assert datetime.timedelta(seconds=1) - ns == second - ns
+    assert DurationType("-1.234567s").getMilliseconds() == IntType(-1234)
+    assert DurationType("-90m").getHours() == IntType(-1)
+    with pytest.raises(ValueError):
+        DurationType(".s")
+    with pytest.raises(TypeError):
+        ns < IntType(1)
+    with pytest.raises(TypeError):
+        ns + IntType(1)
+    with pytest.raises(TypeError):
+        ns - IntType(1)

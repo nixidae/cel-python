@@ -15,7 +15,6 @@ Scenario: timestamp_conversions/toString_timestamp
     When CEL expression "string(timestamp('2009-02-13T23:31:30Z'))" is evaluated
     Then value is celpy.celtypes.StringType(source='2009-02-13T23:31:30Z')
 
-@wip
 Scenario: timestamp_conversions/toString_timestamp_nanos
 
     When CEL expression "string(timestamp('9999-12-31T23:59:59.999999999Z'))" is evaluated
@@ -371,13 +370,11 @@ Scenario: timestamp_range/add_duration_over
     When CEL expression "timestamp('9999-12-31T23:59:59Z') + duration('1s')" is evaluated
     Then eval_error is 'range'
 
-@wip
 Scenario: timestamp_range/add_duration_nanos_over
 
     When CEL expression "timestamp('9999-12-31T23:59:59.999999999Z') + duration('1ns')" is evaluated
     Then eval_error is 'range'
 
-@wip
 Scenario: timestamp_range/add_duration_nanos_under
 
     When CEL expression "timestamp('0001-01-01T00:00:00Z') + duration('-1ns')" is evaluated
@@ -418,13 +415,11 @@ Scenario: duration_range/add_over
     When CEL expression "duration('200000000000s') + duration('200000000000s')" is evaluated
     Then eval_error is 'range'
 
-@wip
 Scenario: duration_range/sub_under
 
     When CEL expression "duration('-200000000000s') - duration('200000000000s')" is evaluated
     Then eval_error is 'range'
 
-@wip
 Scenario: duration_range/sub_over
 
     When CEL expression "duration('200000000000s') - duration('-200000000000s')" is evaluated

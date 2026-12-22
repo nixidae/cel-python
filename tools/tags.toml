@@ -57,7 +57,6 @@ eq_map_value_mixed_types = "@wip"
 not_eq_double_nan = "@wip"
 not_eq_dyn_double_null = "@wip"
 not_eq_dyn_int_null = "@wip"
-not_eq_dyn_timestamp_null = "@wip"
 not_eq_list_elem_null = "@wip"
 not_eq_map_null = "@wip"
 
@@ -145,9 +144,6 @@ ne_proto3_any_unpack = "@wip"
 ne_proto3_any_unpack_bytewise_fallback = "@wip"
 ne_proto_different_types = "@wip"
 not_ne_double_nan = "@wip"
-
-[conversions.identity]
-timestamp = "@wip"
 
 [conversions.int]
 double_int_min_range = "@wip"
@@ -1293,17 +1289,10 @@ type_comparison = "@wip"
 [timestamps.duration_converters]
 get_milliseconds = "@wip"
 
-[timestamps.duration_range]
-sub_over = "@wip"
-sub_under = "@wip"
-
 [timestamps.timestamp_conversions]
-toString_timestamp_nanos = "@wip"
 type_comparison = "@wip"
 
 [timestamps.timestamp_range]
-add_duration_nanos_over = "@wip"
-add_duration_nanos_under = "@wip"
 sub_time_duration_over = "@wip"
 sub_time_duration_under = "@wip"
 
