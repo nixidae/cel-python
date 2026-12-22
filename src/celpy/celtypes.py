@@ -191,7 +191,7 @@ import logging
 import operator
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from functools import reduce, wraps
+from functools import wraps
 from math import copysign, fsum, inf, isnan, nan, trunc
 from typing import (
     Any,
@@ -255,14 +255,17 @@ _COMPARISON_OPERATORS: dict[str, Callable[[Any, Any], Any]] = {
 
 def type_matched(method: Callable[[Any, Any], Any]) -> Callable[[Any, Any], Any]:
     """
-    Decorates a method to assure the "other" value has the same type.
+    Decorates a comparison method to handle an "other" value of a different type.
 
-    IntType, UintType, and DoubleType are excepted: the CEL spec requires the
+    IntType, UintType, and DoubleType are compared by value: the CEL spec requires the
     six comparison operators (but not arithmetic) to work across them in
     any operand order. See the "Numeric Values" section of
     https://github.com/google/cel-spec/blob/master/doc/langdef.md, and Issue
     #114. BoolType subclasses int but is a distinct CEL type, so it is not
     part of the exception.
+
+    Values of any other two types are not equal, and have no order.
+    See the "Equality" section of the same document.
     """
 
     @wraps(method)
@@ -281,6 +284,8 @@ def type_matched(method: Callable[[Any, Any], Any]) -> Callable[[Any, Any], Any]
                 float(other) if isinstance(other, DoubleType) else int(other)
             )
             return _COMPARISON_OPERATORS[method.__name__](self_value, other_value)
+        if method.__name__ in {"__eq__", "__ne__"}:
+            return method.__name__ == "__ne__"
         raise TypeError(
             f"no such overload: {self!r} {type(self)} != {other!r} {type(other)}"
         )
@@ -413,6 +418,11 @@ class BoolType(int):
     Native Python permits all unary operators to work on ``bool`` objects.
 
     For CEL, we need to prevent the CEL expression ``-false`` from working.
+
+    A ``bool`` is not a number, so it is never equal to one.
+
+    >>> BoolType(True) == IntType(1)
+    False
     """
 
     def __new__(cls: type["BoolType"], source: Any) -> "BoolType":  # noqa: PYI034
@@ -439,6 +449,14 @@ class BoolType(int):
 
     def __neg__(self) -> NoReturn:
         raise TypeError("no such overload")
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, (IntType, UintType, DoubleType)):
+            return False
+        return super().__eq__(other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
 
     def __hash__(self) -> int:
         return super().__hash__()
@@ -864,12 +882,8 @@ class ListType(list[Value]):
 
     For CEL, we prevent list comparison operators from working.
 
-    We provide an :py:meth:`__eq__` and :py:meth:`__ne__` that
-    gracefully ignore type mismatch problems, calling them not equal.
-
-    See https://github.com/google/cel-spec/issues/127
-
-    An implied logical And means a singleton behaves in a distinct way from a non-singleton list.
+    A list is equal to a list of the same length with equal items, and to nothing else.
+    See https://github.com/google/cel-spec/blob/master/doc/langdef.md#equality
     """
 
     def __repr__(self) -> str:
@@ -888,45 +902,14 @@ class ListType(list[Value]):
         raise TypeError("no such overload")
 
     def __eq__(self, other: object) -> bool:
-        if other is None:
+        if not isinstance(other, list):
             return False
-
-        if not isinstance(other, (list, ListType)):
-            raise TypeError(f"no such overload: ListType == {type(other)}")
-
-        def equal(s: Any, o: Any) -> Value:
-            try:
-                return BoolType(s == o)
-            except TypeError as ex:
-                return cast(BoolType, ex)  # Instead of Union[BoolType, TypeError]
-
-        result_value = len(self) == len(other) and reduce(
-            logical_and,  # type: ignore [arg-type]
-            (equal(item_s, item_o) for item_s, item_o in zip(self, other)),
-            BoolType(True),
+        return len(self) == len(other) and all(
+            item_s == item_o for item_s, item_o in zip(self, other)
         )
-        if isinstance(result_value, TypeError):
-            raise result_value
-        return bool(result_value)
 
     def __ne__(self, other: object) -> bool:
-        if not isinstance(other, (list, ListType)):
-            raise TypeError(f"no such overload: ListType != {type(other)}")
-
-        def not_equal(s: Any, o: Any) -> Value:
-            try:
-                return BoolType(s != o)
-            except TypeError as ex:
-                return cast(BoolType, ex)  # Instead of Union[BoolType, TypeError]
-
-        result_value = len(self) != len(other) or reduce(
-            logical_or,  # type: ignore [arg-type]
-            (not_equal(item_s, item_o) for item_s, item_o in zip(self, other)),
-            BoolType(False),
-        )
-        if isinstance(result_value, TypeError):
-            raise result_value
-        return bool(result_value)
+        return not self == other
 
     def contains(self, item: Value) -> BoolType:
         return BoolType(item in self)
@@ -945,12 +928,8 @@ class MapType(dict[Value, Value]):
     CEL prevents mapping updates and has a limited domain of key types.
         int, uint, bool, or string keys
 
-    We provide an :py:meth:`__eq__` and :py:meth:`__ne__` that
-    gracefully ignore type mismatch problems for the values, calling them not equal.
-
-    See https://github.com/google/cel-spec/issues/127
-
-    An implied logical And means a singleton behaves in a distinct way from a non-singleton mapping.
+    A map is equal to a map with equal keys that have equal values, and to nothing else.
+    See https://github.com/google/cel-spec/blob/master/doc/langdef.md#equality
     """
 
     def __init__(self, items: BaseMapTypes = None) -> None:
@@ -960,6 +939,8 @@ class MapType(dict[Value, Value]):
         elif isinstance(items, Sequence):
             # Must Be Unique
             for name, value in items:
+                if not MapType.valid_key_type(name) or isinstance(name, DoubleType):
+                    raise TypeError(f"unsupported key type: {type(name)}")
                 if name in self:
                     raise ValueError(f"Duplicate key {name!r}")
                 self[name] = value
@@ -978,56 +959,14 @@ class MapType(dict[Value, Value]):
         return super().__getitem__(key)
 
     def __eq__(self, other: object) -> bool:
-        if other is None:
+        if not isinstance(other, Mapping):
             return False
-
-        if not isinstance(other, (Mapping, MapType)):
-            raise TypeError(f"no such overload: MapType == {type(other)}")
-
-        def equal(s: Any, o: Any) -> BoolType:
-            try:
-                return BoolType(s == o)
-            except TypeError as ex:
-                return cast(BoolType, ex)  # Instead of Union[BoolType, TypeError]
-
-        keys_s = self.keys()
-        keys_o = other.keys()
-        result_value = keys_s == keys_o and reduce(
-            logical_and,  # type: ignore [arg-type]
-            (equal(self[k], other[k]) for k in keys_s),
-            BoolType(True),
+        return self.keys() == other.keys() and all(
+            self[key] == other[key] for key in self
         )
-        if isinstance(result_value, TypeError):
-            raise result_value
-        return bool(result_value)
 
     def __ne__(self, other: object) -> bool:
-        if not isinstance(other, (Mapping, MapType)):
-            raise TypeError(f"no such overload: MapType != {type(other)}")
-
-        # Singleton special case, may return no-such overload.
-        if len(self) == 1 and len(other) == 1 and self.keys() == other.keys():
-            k = next(iter(self.keys()))
-            return cast(
-                bool, self[k] != other[k]
-            )  # Instead of Union[BoolType, TypeError]
-
-        def not_equal(s: Any, o: Any) -> BoolType:
-            try:
-                return BoolType(s != o)
-            except TypeError as ex:
-                return cast(BoolType, ex)  # Instead of Union[BoolType, TypeError]
-
-        keys_s = self.keys()
-        keys_o = other.keys()
-        result_value = keys_s != keys_o or reduce(
-            logical_or,  # type: ignore [arg-type]
-            (not_equal(self[k], other[k]) for k in keys_s),
-            BoolType(False),
-        )
-        if isinstance(result_value, TypeError):
-            raise result_value
-        return bool(result_value)
+        return not self == other
 
     def get(self, key: Any, default: Any | None = None) -> Value:
         """There is no default provision in CEL, that's a Python feature."""
@@ -1042,8 +981,14 @@ class MapType(dict[Value, Value]):
 
     @staticmethod
     def valid_key_type(key: Any) -> bool:
-        """Valid CEL key types. Plus native str for tokens in the source when evaluating ``e.f``"""
-        return isinstance(key, (IntType, UintType, BoolType, StringType, str))
+        """
+        Valid types for a lookup. Plus native str for tokens in the source when evaluating ``e.f``.
+
+        A double is not the type of a key, but it finds the int or uint key of the same value.
+        """
+        return isinstance(
+            key, (IntType, UintType, DoubleType, BoolType, StringType, str)
+        )
 
     def contains(self, item: Value) -> BoolType:
         return BoolType(item in self)

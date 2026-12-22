@@ -185,11 +185,49 @@ def test_operator_in():
         ]
     )
     assert operator_in(celtypes.IntType(42), container_2)
-    assert isinstance(operator_in(celtypes.IntType(-1), container_2), CELEvalError)
+    assert not operator_in(celtypes.IntType(-1), container_2)
+
+    container_3 = celtypes.MapType({celtypes.IntType(1): celtypes.StringType("one")})
+    assert operator_in(celtypes.DoubleType(1.0), container_3)
+    assert not operator_in(celtypes.BoolType(True), container_3)
+    assert not operator_in(celtypes.ListType(), container_3)
+
+    with pytest.raises(TypeError):
+        operator_in(celtypes.StringType("a"), celtypes.StringType("abc"))
 
     eval_error = CELEvalError()
     assert operator_in(eval_error, container_1) == eval_error
     assert operator_in(celtypes.IntType(42), eval_error) == eval_error
+
+
+def test_operator_getitem():
+    items = celtypes.ListType([celtypes.StringType("a"), celtypes.StringType("b")])
+    for index in (celtypes.IntType(1), celtypes.UintType(1), celtypes.DoubleType(1.0)):
+        assert operator_getitem(items, index) == "b"
+    for index in (celtypes.IntType(-1), celtypes.IntType(2)):
+        with pytest.raises(IndexError):
+            operator_getitem(items, index)
+    for index in (
+        celtypes.DoubleType(0.5),
+        celtypes.BoolType(True),
+        celtypes.StringType("1"),
+    ):
+        with pytest.raises(TypeError):
+            operator_getitem(items, index)
+
+    names = celtypes.MapType({celtypes.IntType(1): celtypes.StringType("one")})
+    for key in (celtypes.IntType(1), celtypes.UintType(1), celtypes.DoubleType(1.0)):
+        assert operator_getitem(names, key) == "one"
+    for key in (celtypes.DoubleType(1.5), celtypes.BoolType(True)):
+        with pytest.raises(KeyError):
+            operator_getitem(names, key)
+
+    with pytest.raises(TypeError):
+        operator_getitem(celtypes.StringType("abc"), celtypes.IntType(0))
+
+    eval_error = CELEvalError()
+    assert operator_getitem(eval_error, celtypes.IntType(0)) == eval_error
+    assert operator_getitem(items, eval_error) == eval_error
 
 
 @pytest.mark.skipif(

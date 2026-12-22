@@ -267,6 +267,12 @@ class TestAllTypes(celpy.celtypes.MessageType):
         keys = set.intersection(set(self.keys()), set(other.keys()))
         return all(self.get(k) == other.get(k) for k in keys)
 
+    def __ne__(self, other: Any) -> bool:
+        """The fields in an expression are complete, so a missing one is a difference."""
+        return not isinstance(other, TestAllTypes) or (
+            self.keys() != other.keys() or not self == other
+        )
+
 
 class NestedTestAllTypes(celpy.celtypes.MessageType):
     """

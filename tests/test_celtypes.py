@@ -17,6 +17,7 @@ Test all the celtype methods.
 """
 
 import datetime
+import itertools
 import math
 from unittest.mock import sentinel
 
@@ -105,8 +106,8 @@ def test_double_type():
     assert math.isclose(d_pi / d_e, 3.1415926 / 2.718281828)
     assert d_pi == d_pi
     assert d_pi != d_e
-    with pytest.raises(TypeError):
-        d_pi == StringType("nope")
+    assert d_pi != StringType("nope")
+    assert not d_pi == StringType("nope")
     assert hash(d_pi) == hash(d_pi)
     assert hash(d_pi) != hash(d_e)
     assert 2 / DoubleType(0.0) == float("inf")
@@ -333,15 +334,53 @@ def test_heterogeneous_numeric_comparison_negative_zero():
 
 
 def test_heterogeneous_numeric_comparison_rejects_non_numeric_types():
-    """BoolType subclasses int, but is a distinct CEL type and stays rejected."""
+    """BoolType subclasses int, but is a distinct CEL type: it has no order with a number."""
     with pytest.raises(TypeError):
-        IntType(1) == BoolType(True)
-    with pytest.raises(TypeError):
-        UintType(1) == BoolType(True)
-    with pytest.raises(TypeError):
-        DoubleType(1.0) == StringType("1.0")
+        IntType(1) < BoolType(True)
     with pytest.raises(TypeError):
         IntType(1) < StringType("1")
+
+
+VALUES_OF_EACH_TYPE = [
+    None,
+    BoolType(True),
+    BytesType(b"1"),
+    DurationType("1s"),
+    IntType(1),
+    ListType([IntType(1)]),
+    MapType({StringType("1"): IntType(1)}),
+    StringType("1"),
+    TimestampType("2009-02-13T23:31:30Z"),
+]
+
+
+@pytest.mark.parametrize("x, y", itertools.permutations(VALUES_OF_EACH_TYPE, 2))
+def test_values_of_different_types_are_not_equal(x, y):
+    """
+    See https://github.com/google/cel-spec/blob/master/doc/langdef.md#equality
+
+    The rule holds inside a list, and for the values of a map.
+    """
+    assert x != y
+    assert not x == y
+    key = StringType("key")
+    for a, b in (
+        (ListType([x]), ListType([y])),
+        (MapType({key: x}), MapType({key: y})),
+    ):
+        assert a == a
+        assert not a != a
+        assert a != b
+        assert not a == b
+
+
+def test_equality_inside_a_container():
+    assert ListType([IntType(1)]) == ListType([DoubleType(1.0)])
+    assert MapType({IntType(1): UintType(2)}) == MapType({UintType(1): IntType(2)})
+    assert MapType({IntType(1): IntType(2)}) != MapType({BoolType(True): IntType(2)})
+    nan = DoubleType("NaN")
+    assert ListType([nan]) != ListType([nan])
+    assert MapType({StringType("a"): nan}) != MapType({StringType("a"): nan})
 
 
 def test_heterogeneous_numeric_arithmetic_still_rejected():
@@ -359,10 +398,8 @@ def test_list_type():
     )
     assert l_1 == l_1
     assert not l_1 == None
-    with pytest.raises(TypeError):
-        assert l_1 != l_2
-    with pytest.raises(TypeError):
-        assert not l_1 == l_2
+    assert l_1 != l_2
+    assert not l_1 == l_2
 
     assert repr(l_1) == "ListType([IntType(42), IntType(6), IntType(7)])"
     with pytest.raises(TypeError):
@@ -373,10 +410,8 @@ def test_list_type():
         l_1 > l_2
     with pytest.raises(TypeError):
         l_1 >= l_2
-    with pytest.raises(TypeError):
-        l_1 == DoubleType("42.0")
-    with pytest.raises(TypeError):
-        assert l_1 != DoubleType("42.0")
+    assert not l_1 == DoubleType("42.0")
+    assert l_1 != DoubleType("42.0")
     assert l_1 != ListType([IntType(42), IntType(42), IntType(42)])
     assert ListType() == ListType([])
     assert ListType(ListType([IntType(42)])) == ListType([IntType(42)])
@@ -419,9 +454,9 @@ def test_map_type():
     with pytest.raises(TypeError):
         MapType(3.1415926)
     with pytest.raises(TypeError):
-        assert m_1 != m_2
-    with pytest.raises(TypeError):
-        assert not m_1 == m_2
+        MapType([(DoubleType(1.0), IntType(1))])
+    assert m_1 != m_2
+    assert not m_1 == m_2
     assert repr(m_1) == (
         "MapType({StringType('A'): IntType(42), "
         "StringType('X'): IntType(6), "
@@ -440,10 +475,8 @@ def test_map_type():
         m_1 > m_2
     with pytest.raises(TypeError):
         m_1 >= m_2
-    with pytest.raises(TypeError):
-        m_1 == DoubleType("42.0")
-    with pytest.raises(TypeError):
-        assert m_1 != DoubleType("42.0")
+    assert not m_1 == DoubleType("42.0")
+    assert m_1 != DoubleType("42.0")
     assert m_1 != MapType(
         {
             StringType("A"): IntType(42),

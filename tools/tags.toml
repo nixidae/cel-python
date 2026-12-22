@@ -53,13 +53,8 @@ timestamp = "@wip"
 
 [comparisons.eq_literal]
 eq_dyn_json_null = "@wip"
-eq_map_value_mixed_types = "@wip"
 not_eq_double_nan = "@wip"
-not_eq_dyn_double_null = "@wip"
-not_eq_dyn_int_null = "@wip"
 not_eq_dyn_timestamp_null = "@wip"
-not_eq_list_elem_null = "@wip"
-not_eq_map_null = "@wip"
 
 [comparisons.eq_wrapper]
 eq_bool = "@wip"
@@ -123,12 +118,6 @@ not_gt_dyn_small_double_int = "@wip"
 gte_dyn_int_big_lossy_double = "@wip"
 gte_dyn_small_double_int = "@wip"
 
-[comparisons.in_list_literal]
-elem_in_mixed_type_list_cross_type = "@wip"
-
-[comparisons.in_map_literal]
-key_in_mixed_key_type_map_cross_type = "@wip"
-
 [comparisons.lt_literal]
 not_lt_dyn_int_big_lossy_double = "@wip"
 not_lt_dyn_small_double_int = "@wip"
@@ -143,7 +132,6 @@ ne_proto2_any_unpack = "@wip"
 ne_proto2_any_unpack_bytewise_fallback = "@wip"
 ne_proto3_any_unpack = "@wip"
 ne_proto3_any_unpack_bytewise_fallback = "@wip"
-ne_proto_different_types = "@wip"
 not_ne_double_nan = "@wip"
 
 [conversions.identity]
@@ -310,9 +298,6 @@ convert_symbol_to_int = "@wip"
 
 [fields.in]
 
-[fields.map_fields]
-map_key_mixed_numbers_double_key = "@wip"
-
 [fields.quoted_map_fields]
 field_access_dash = "@wip"
 field_access_dot = "@wip"
@@ -322,13 +307,6 @@ has_field_dot = "@wip"
 has_field_slash = "@wip"
 
 [lists.in]
-
-[lists.index]
-zero_based_double = "@wip"
-
-[macros.exists]
-list_elem_type_exhaustive = "@wip"
-map_key_type_exhaustive = "@wip"
 
 [macros2.all]
 list_elem_all_true = "@wip"

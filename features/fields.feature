@@ -30,7 +30,6 @@ Scenario: map_fields/map_key_mixed_type
     When CEL expression '{true:1,2:2,5u:3}[true]' is evaluated
     Then value is celpy.celtypes.IntType(source=1)
 
-@wip
 Scenario: map_fields/map_key_mixed_numbers_double_key
 
     When CEL expression '{1u: 1.0, 2: 2.0, 3u: 3.0}[3.0]' is evaluated

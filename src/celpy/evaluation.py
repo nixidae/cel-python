@@ -290,55 +290,46 @@ def boolean(
 
 def operator_in(item: Result, container: Result) -> Result:
     """
-    CEL contains test; ignores type errors.
+    CEL contains test: is an item of a list, or a key of a map, equal to this item?
 
-    During evaluation of ``'elem' in [1, 'elem', 2]``,
-    CEL will raise internal exceptions for ``'elem' == 1`` and ``'elem' == 2``.
-    The :exc:`TypeError` exceptions are gracefully ignored.
-
-    During evaluation of ``'elem' in [1u, 'str', 2, b'bytes']``, however,
-    CEL will raise internal exceptions every step of the way, and an exception
-    value is the final result. (Not ``False`` from the one non-exceptional comparison.)
-
-    It would be nice to make use of the following::
-
-        eq_test = eval_error("no such overload", TypeError)(lambda x, y: x == y)
-
-    It seems like ``next(iter(filter(lambda x: eq_test(c, x) for c in container))))``
-    would do it. But. It's not quite right for the job.
-
-    There need to be three results, something :py:func:`filter` doesn't handle.
-    These are the choices:
-
-    -   True. There was a item found. Exceptions may or may not have been found.
-    -   False. No item found AND no exceptions.
-    -   CELEvalError. Either:
-        - No item found AND at least one exception or
-        - The input item or container itself was already an error
-
-    To an extent this is a little like the ``exists()`` macro.
-    We can think of ``container.contains(item)`` as ``container.exists(r, r == item)``.
-    However, exists() tends to silence exceptions, where this can expose them.
-
-    ..  todo:: This may be better done as
-
-        ``reduce(logical_or, (item == c for c in container), BoolType(False))``
+    Values of different types are not equal. This is not an error.
     """
     if isinstance(item, CELEvalError):
         return item
     if isinstance(container, CELEvalError):
         return container
+    if not isinstance(container, (list, dict)):
+        raise TypeError(f"no such overload: {type(item)} in {type(container)}")
 
-    result_value: Result = celpy.celtypes.BoolType(False)
-    for c in cast(Iterable[Result], container):
-        try:
-            if c == item:
-                return celpy.celtypes.BoolType(True)
-        except TypeError as ex:
-            logger.debug("operator_in(%s, %s) --> %s", item, container, ex)
-            result_value = CELEvalError("no such overload", ex.__class__, ex.args)
+    result_value = celpy.celtypes.BoolType(any(c == item for c in container))
     logger.debug("operator_in(%r, %r) = %r", item, container, result_value)
     return result_value
+
+
+def operator_getitem(container: Result, key: Result) -> Result:
+    """
+    CEL index: an item of a list, or the value for a key of a map.
+
+    A list index is a number with an integer value, of any numeric type.
+    It has no "from the end" meaning when it is negative, and a ``bool`` is not a number.
+    """
+    if isinstance(container, CELEvalError):
+        return container
+    if isinstance(key, CELEvalError):
+        return key
+    if not isinstance(container, (list, str, bytes, type)):
+        return cast(Result, container[key])  # type: ignore[index]
+    if not isinstance(container, list) or not isinstance(
+        key,
+        (celpy.celtypes.IntType, celpy.celtypes.UintType, celpy.celtypes.DoubleType),
+    ):
+        raise TypeError(f"no such overload: {type(container)}[{type(key)}]")
+    if isinstance(key, celpy.celtypes.DoubleType) and not key.is_integer():
+        raise TypeError(f"unsupported index value {key} in list")
+    index = int(key)
+    if not 0 <= index < len(container):
+        raise IndexError(f"index out of bounds: {index}")
+    return cast(Result, container[index])
 
 
 def function_size(container: Result) -> Result:
@@ -513,7 +504,7 @@ base_functions: dict[str, CELFunction] = {
     "_||_": celpy.celtypes.logical_or,
     "_&&_": celpy.celtypes.logical_and,
     "_?_:_": celpy.celtypes.logical_condition,
-    "_[_]": operator.getitem,
+    "_[_]": operator_getitem,
     # The "methods" are actually named functions that can be overridden.
     # The function version delegates to class methods.
     # Yes, it's a bunch of indirection, but it permits simple overrides.
@@ -2753,22 +2744,11 @@ class Evaluator(lark.visitors.Interpreter[Result]):
             Is ``{'a': 1, 'b': 2/0}['a']`` a meaningful result in CEL?
             Or is this an error because the entire member object is erroneous?
 
-        ..  TODO:: Refactor to use MapType([(key, value),...]) init, which checks for duplicates.
-
-            This simplifies to ``celpy.celtypes.MapType(pairs)``
         """
-        result_value = celpy.celtypes.MapType()
-
         # Not sure if this cast is sensible. Should a CELEvalError propagate up from the
         # sub-expressions? See the error check in :py:func:`exprlist`.
         keys_values = cast(list[celpy.celtypes.Value], self.visit_children(tree))
-        pairs = zip(keys_values[0::2], keys_values[1::2])
-        for key, value in pairs:
-            if key in result_value:
-                raise ValueError(f"Duplicate key {key!r}")
-            result_value[key] = value
-
-        return result_value
+        return celpy.celtypes.MapType(list(zip(keys_values[0::2], keys_values[1::2])))
 
 
 # GLOBAL activation used by Transpiled code.
