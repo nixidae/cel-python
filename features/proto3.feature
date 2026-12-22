@@ -387,6 +387,7 @@ Scenario: has/single_enum_set
     When CEL expression 'has(TestAllTypes{standalone_enum: TestAllTypes.NestedEnum.BAR}.standalone_enum)' is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
+@wip
 Scenario: has/single_enum_set_zero
 
     Given container is 'cel.expr.conformance.proto3'

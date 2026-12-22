@@ -1404,6 +1404,25 @@ def bind_variables(trees: Sequence[lark.Tree]) -> str:
     return ", ".join(cast(list[str], names))
 
 
+def field_selection(exprlist: lark.Tree) -> tuple[lark.Tree, str]:
+    """
+    The tree of ``e`` and the name of ``f`` in the argument ``e.f`` of ``has()``.
+
+    Any other argument is a syntax error.
+    """
+    tree = exprlist
+    while len(tree.children) == 1 and isinstance(tree.children[0], lark.Tree):
+        tree = tree.children[0]
+    if tree.data != "member_dot":
+        raise CELSyntaxError(
+            "invalid argument to has() macro",
+            line=getattr(exprlist.meta, "line", None),
+            column=getattr(exprlist.meta, "column", None),
+        )
+    member, name = cast(tuple[lark.Tree, lark.Token], tree.children)
+    return member, name.value
+
+
 def trace(
     method: Callable[["Evaluator", lark.Tree], Any],
 ) -> Callable[["Evaluator", lark.Tree], Any]:
@@ -1687,7 +1706,7 @@ class Evaluator(lark.visitors.Interpreter[Result]):
             value.__cause__ = ex
             return value
 
-    def macro_has_eval(self, exprlist: lark.Tree) -> celpy.celtypes.BoolType:
+    def macro_has_eval(self, exprlist: lark.Tree) -> Result:
         """
         The has(e.f) macro.
 
@@ -1720,9 +1739,10 @@ class Evaluator(lark.visitors.Interpreter[Result]):
 
         5.  In all other cases, has(e.f) evaluates to an error.
 
+        An error in e is the result. See :py:func:`macro_has` for a value that has no fields.
         """
-        has_values = self.visit_children(exprlist)
-        return celpy.celtypes.BoolType(not isinstance(has_values[0], CELEvalError))
+        member, name = field_selection(exprlist)
+        return macro_has(self.activation, name, lambda activation: self.visit(member))
 
     @trace
     def expr(self, tree: lark.Tree) -> Result:
@@ -2799,6 +2819,28 @@ def macro_transform(
     return r
 
 
+def macro_has(
+    activation: Activation, name: str, cel_gen: Callable[[Activation], Result]
+) -> Result:
+    """
+    The result of a has(e.f) macro: is there an f in the value of e?
+
+    Only the last selection is tested, so an error in e is the result.
+    A value that has no fields is an error too.
+    """
+    member = result(activation, cel_gen)
+    if isinstance(member, CELEvalError):
+        return member
+    if isinstance(member, NameContainer):
+        return celpy.celtypes.BoolType(name in member)
+    if not isinstance(member, celpy.celtypes.MapType):
+        return CELEvalError(
+            "no such overload", TypeError, (f"{type(member)} has no fields",)
+        )
+    field = result(activation, lambda activation: member.get(name))
+    return celpy.celtypes.BoolType(not isinstance(field, CELEvalError))
+
+
 def macro_map(
     activation: Activation,
     bind_variables: str,
@@ -3646,22 +3688,20 @@ class Phase1Transpiler(lark.visitors.Visitor_Recursive):
             if op == "dyn":
                 tree.transpiled = cast(TranspilerTree, tree.children[1]).transpiled
             elif op == "has":
-                # try to evaluate the exprlist expression
-                # TODO: as macro_has() would be better...
+                member, name = field_selection(cast(lark.Tree, tree.children[1]))
                 template = Template(
                     dedent("""\
                     # ident_arg has:
-                    ex_${n}_h = lambda activation: ${exprlist}
-                    ex_${n} = lambda activation: not isinstance(celpy.evaluation.result(activation, ex_${n}_h), CELEvalError)
+                    ex_${n}_h = lambda activation: ${member}
+                    ex_${n} = lambda activation: celpy.evaluation.macro_has(activation, ${name}, ex_${n}_h)
                     """)
                 )
                 tree.checked_exception = (
                     template,
                     dict(  # noqa: C408
                         n=lambda tree: str(tree.expr_number),
-                        exprlist=lambda tree: (
-                            cast(TranspilerTree, tree.children[1]).transpiled
-                        ),
+                        member=lambda tree: cast(TranspilerTree, member).transpiled,
+                        name=lambda tree: repr(name),
                     ),
                 )
                 tree.transpiled = f"ex_{tree.expr_number}(activation)"

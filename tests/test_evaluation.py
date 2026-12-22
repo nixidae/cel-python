@@ -30,7 +30,7 @@ visitor method directly.
 
 """
 
-from unittest.mock import Mock, call, sentinel
+from unittest.mock import ANY, Mock, call, sentinel
 import os
 import sys
 
@@ -547,13 +547,40 @@ def test_method_eval_3(monkeypatch):
 
 
 def test_macro_has_eval(monkeypatch):
-    visit_children = Mock(return_value=[sentinel.values])
-    monkeypatch.setattr(Evaluator, "visit_children", visit_children)
-    tree = lark.Tree(data="exprlist", children=[], meta=Mock(line=1, column=1))
-    evaluator_0 = Evaluator(tree, activation=Mock(functions={}))
-    assert evaluator_0.macro_has_eval(sentinel.exprlist) == celpy.celtypes.BoolType(
-        True
+    macro_has = Mock(return_value=sentinel.value)
+    monkeypatch.setattr(celpy.evaluation, "macro_has", macro_has)
+    member = lark.Tree(data="member", children=[])
+    selection = lark.Tree(
+        data="member_dot", children=[member, lark.Token("IDENT", "name")]
     )
+    tree = lark.Tree(data="exprlist", children=[lark.Tree("expr", [selection])])
+    activation = Mock()
+    evaluator_0 = Evaluator(tree, activation=activation)
+    assert evaluator_0.macro_has_eval(tree) == sentinel.value
+    assert macro_has.mock_calls == [call(activation, "name", ANY)]
+
+
+def test_field_selection_syntax_error():
+    tree = lark.Tree(data="exprlist", children=[lark.Tree("ident", ["a"])])
+    with pytest.raises(CELSyntaxError):
+        field_selection(tree)
+
+
+def test_macro_has():
+    a = Activation()
+    names = celtypes.MapType({celtypes.StringType("a"): None})
+    error = CELEvalError("error")
+    assert macro_has(a, "a", lambda activation: names) == celtypes.BoolType(True)
+    assert macro_has(a, "b", lambda activation: names) == celtypes.BoolType(False)
+    assert macro_has(a, "a", lambda activation: error) is error
+    assert isinstance(
+        macro_has(a, "a", lambda activation: names["b"]["a"]), CELEvalError
+    )
+    for value in (None, celtypes.IntType(1), celtypes.ListType()):
+        assert isinstance(macro_has(a, "a", lambda activation: value), CELEvalError)
+    container = NameContainer("a", celtypes.IntType)
+    assert macro_has(a, "a", lambda activation: container) == celtypes.BoolType(True)
+    assert macro_has(a, "b", lambda activation: container) == celtypes.BoolType(False)
 
 
 # Many of the following tests all use :py:meth:`Evaluator.evaluate`.

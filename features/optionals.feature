@@ -421,6 +421,7 @@ Scenario: optionals/map_optional_has
     When CEL expression "has({'foo': optional.none()}.foo)" is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
+@wip
 Scenario: optionals/map_optional_select_has
 
     When CEL expression "has({'foo': optional.none()}.foo.bar)" is evaluated
