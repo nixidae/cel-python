@@ -111,19 +111,15 @@ eq_uint64_proto2_null = "@wip"
 eq_uint64_proto3_null = "@wip"
 
 [comparisons.gt_literal]
-not_gt_dyn_big_double_int = "@wip"
 not_gt_dyn_small_double_int = "@wip"
 
 [comparisons.gte_literal]
-gte_dyn_int_big_lossy_double = "@wip"
 gte_dyn_small_double_int = "@wip"
 
 [comparisons.lt_literal]
-not_lt_dyn_int_big_lossy_double = "@wip"
 not_lt_dyn_small_double_int = "@wip"
 
 [comparisons.lte_literal]
-lte_dyn_big_double_int = "@wip"
 lte_dyn_small_double_int = "@wip"
 
 [comparisons.ne_literal]

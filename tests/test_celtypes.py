@@ -280,22 +280,21 @@ def test_heterogeneous_numeric_comparison_uint_double():
     assert DoubleType(2.0) >= UintType(2)
 
 
-def test_heterogeneous_numeric_comparison_exact_beyond_2_53():
-    """A double cannot represent every integer above 2**53, so converting the
-    int side would make these (wrongly) equal."""
-    big_int = IntType(2**53 + 1)
+def test_heterogeneous_numeric_comparison_lossy_beyond_2_53():
+    """
+    A double cannot represent every integer above 2**53.
+    The comparison is of doubles, as the "lossy_double" conformance tests define.
+    """
     boundary_double = DoubleType(float(2**53))
-    assert big_int != boundary_double
-    assert not (big_int == boundary_double)
-    assert big_int > boundary_double
-    assert not (big_int < boundary_double)
-    assert boundary_double < big_int
-    assert boundary_double != big_int
-    # Same check against uint.
-    big_uint = UintType(2**53 + 1)
-    assert big_uint > boundary_double
-    assert boundary_double < big_uint
-    assert big_uint != boundary_double
+    for big in (IntType(2**53 + 1), UintType(2**53 + 1)):
+        assert big == boundary_double
+        assert boundary_double == big
+        assert not big > boundary_double
+        assert not boundary_double < big
+        assert big <= boundary_double
+    # Two integers are compared exactly.
+    assert IntType(2**53 + 1) != UintType(2**53)
+    assert IntType(2**53 + 1) > UintType(2**53)
 
 
 def test_heterogeneous_numeric_comparison_nan():

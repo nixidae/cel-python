@@ -1308,7 +1308,6 @@ Scenario: lt_literal/lt_dyn_small_int_uint
     When CEL expression 'dyn(-1) < 0u' is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: lt_literal/not_lt_dyn_int_big_lossy_double
 
     When CEL expression 'dyn(9223372036854775807) < 9223372036854775808.0' is evaluated
@@ -1584,7 +1583,6 @@ Scenario: gt_literal/gt_dyn_big_double_uint
     When CEL expression 'dyn(18446744073709553665.0) > 18446744073709551615u' is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: gt_literal/not_gt_dyn_big_double_int
 
     When CEL expression 'dyn(9223372036854775808.0) > 9223372036854775807' is evaluated
@@ -1840,7 +1838,6 @@ Scenario: lte_literal/not_lte_dyn_big_double_uint
     When CEL expression 'dyn(18446744073709553665.0) <= 18446744073709551615u' is evaluated
     Then value is celpy.celtypes.BoolType(source=False)
 
-@wip
 Scenario: lte_literal/lte_dyn_big_double_int
 
     When CEL expression 'dyn(9223372036854775808.0) <= 9223372036854775807' is evaluated
@@ -2064,7 +2061,6 @@ Scenario: gte_literal/not_gte_dyn_small_int_uint
     When CEL expression 'dyn(-1) >= 0u' is evaluated
     Then value is celpy.celtypes.BoolType(source=False)
 
-@wip
 Scenario: gte_literal/gte_dyn_int_big_lossy_double
 
     When CEL expression 'dyn(9223372036854775807) >= 9223372036854775808.0' is evaluated

@@ -275,15 +275,15 @@ def type_matched(method: Callable[[Any, Any], Any]) -> Callable[[Any, Any], Any]
         if isinstance(self, (IntType, UintType, DoubleType)) and isinstance(
             other, (IntType, UintType, DoubleType)
         ):
-            # Unwrap to the natural Python type, never int -> float: the native
-            # mixed comparison is exact where a cast loses precision past 2**53.
-            self_value: int | float = (
-                float(self) if isinstance(self, DoubleType) else int(self)
+            # A comparison with a double is a comparison of doubles, so it loses the precision
+            # of an integer past 2**53. See the "lossy_double" conformance tests.
+            # The native mixed comparison is exact.
+            natural = (
+                float
+                if isinstance(self, DoubleType) or isinstance(other, DoubleType)
+                else int
             )
-            other_value: int | float = (
-                float(other) if isinstance(other, DoubleType) else int(other)
-            )
-            return _COMPARISON_OPERATORS[method.__name__](self_value, other_value)
+            return _COMPARISON_OPERATORS[method.__name__](natural(self), natural(other))
         if method.__name__ in {"__eq__", "__ne__"}:
             return method.__name__ == "__ne__"
         raise TypeError(
