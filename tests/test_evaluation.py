@@ -2414,3 +2414,23 @@ optional_error_params = [
 def test_optional_error(evaluate_cel, source):
     with pytest.raises(CELEvalError):
         evaluate_cel(source)
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("[1, 2,]", [1, 2]),
+        ("[,]", []),
+        ("{'a': 1,}", {"a": 1}),
+        ("{,}", {}),
+        ("[?optional.of(1),]", [1]),
+    ],
+)
+def test_trailing_comma(evaluate_cel, source, expected):
+    assert evaluate_cel(source) == expected
+
+
+@pytest.mark.parametrize("source", ["[1,,]", "size([1],)", "{'a': 1,,}"])
+def test_trailing_comma_syntax_error(evaluate_cel, source):
+    with pytest.raises(celpy.CELParseError):
+        evaluate_cel(source)

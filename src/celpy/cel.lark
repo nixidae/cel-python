@@ -94,7 +94,7 @@ member_opt_dot : member "." "?" IDENT
 member_dot_arg : member "." IDENT "(" [exprlist] ")"
 member_index   : member "[" expr "]"
 member_opt_index : member "[" "?" expr "]"
-member_object  : member "{" [fieldinits] "}"
+member_object  : member "{" [fieldinits | ","] "}"
 
 
 // Original...
@@ -112,20 +112,22 @@ dot_ident      : "." IDENT
 ident_arg      : IDENT "(" [exprlist] ")"
 ident          : IDENT
 paren_expr     : "(" expr ")"
-list_lit       : "[" [list_items] "]"
-map_lit        : "{" [mapinits] "}"
+list_lit       : "[" [list_items | ","] "]"
+map_lit        : "{" [mapinits | ","] "}"
 
 exprlist       : expr ("," expr)*
 
-?list_items    : _list_item ("," _list_item)* -> exprlist
+// The optional comma at the end is here, and not in list_lit, for LALR(1):
+// the parser cannot end the list before it sees what follows the comma.
+?list_items    : _list_item ("," _list_item)* [","] -> exprlist
 _list_item     : expr | opt_expr
 opt_expr       : "?" expr
 
-fieldinits     : _field ":" expr ("," _field ":" expr)*
+fieldinits     : _field ":" expr ("," _field ":" expr)* [","]
 _field         : IDENT | opt_field
 opt_field      : "?" IDENT
 
-mapinits       : _list_item ":" expr ("," _list_item ":" expr)*
+mapinits       : _list_item ":" expr ("," _list_item ":" expr)* [","]
 
 // Elevated from Terminals to expose the type name in the AST.
 literal        : UINT_LIT | FLOAT_LIT | INT_LIT | MLSTRING_LIT | STRING_LIT | BYTES_LIT
