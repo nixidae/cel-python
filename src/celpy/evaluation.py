@@ -1334,6 +1334,20 @@ class Activation:
         )
 
 
+#: The rules that with one child are only that child. ``f()`` and ``T{}`` have one child too.
+SINGLE_OPERAND = {
+    "expr",
+    "conditionalor",
+    "conditionaland",
+    "relation",
+    "addition",
+    "multiplication",
+    "unary",
+    "member",
+    "primary",
+}
+
+
 def qualified_name(tree: lark.Tree) -> str | None:
     """
     The dotted name a ``member`` tree spells, or ``None`` when the tree is anything else.
@@ -1347,6 +1361,8 @@ def qualified_name(tree: lark.Tree) -> str | None:
     'a.b'
     >>> qualified_name(parser.parse("a[0].b")) is None
     True
+    >>> qualified_name(parser.parse("a().b")) is None
+    True
     """
     names: list[str] = []
     while True:
@@ -1355,12 +1371,7 @@ def qualified_name(tree: lark.Tree) -> str | None:
         elif tree.data == "ident":
             names.append(cast(lark.Token, tree.children[0]).value)
             return ".".join(reversed(names))
-        elif len(tree.children) != 1 or tree.data in {
-            "literal",
-            "paren_expr",
-            "list_lit",
-            "map_lit",
-        }:
+        elif len(tree.children) != 1 or tree.data not in SINGLE_OPERAND:
             return None
         tree = cast(lark.Tree, tree.children[0])
 
