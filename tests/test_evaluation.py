@@ -2336,6 +2336,10 @@ def ns_answer():
     return celtypes.IntType(42)
 
 
+def ns_name():
+    return celtypes.StringType("abc")
+
+
 def test_qualified_function(evaluate_cel, monkeypatch):
     """A function name may be qualified, and comes before a method of the same name."""
     functions = {"ns.double": ns_double, "a.b.answer": ns_answer}
@@ -2348,6 +2352,16 @@ def test_qualified_function(evaluate_cel, monkeypatch):
     assert evaluate_cel(
         "ns.size()", functions, ns=celtypes.StringType("abc")
     ) == celtypes.IntType(3)
+    assert evaluate_cel(
+        "[a.b.answer()].size() + ns.name().size()", functions | {"ns.name": ns_name}
+    ) == celtypes.IntType(4)
+
+
+@pytest.mark.parametrize("source", ["f().g(1)", "f().a.g(1)", ".y.g(1)", "ns{}.double(1)"])
+def test_not_a_qualified_name(evaluate_cel, source):
+    """A call and a message are not part of a name."""
+    with pytest.raises(CELEvalError):
+        evaluate_cel(source, {"ns.double": ns_double})
 
 
 def test_qualified_function_error(evaluate_cel, monkeypatch):
