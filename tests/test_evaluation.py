@@ -2401,8 +2401,7 @@ def test_literals(literals):
         (r"'\X41\x41\101'", "AAA"),
         ("'''a\nb'''", "a\nb"),
         (r"r'\?'", r"\?"),
-        # Not an octal escape: the first digit is at most 3.
-        (r"'\401'", r"\401"),
+        (r"'\377'", "\xff"),
     ],
 )
 def test_celstr_escapes(literal, expected):
@@ -2421,6 +2420,32 @@ def test_celstr_escapes(literal, expected):
 )
 def test_celbytes_escapes(literal, expected):
     assert celbytes(lark.Token("BYTES_LIT", literal)) == expected
+
+
+@pytest.mark.parametrize("runner_class", [celpy.InterpretedRunner, celpy.CompiledRunner])
+@pytest.mark.parametrize(
+    "literal",
+    [
+        r"'\400'",
+        r"'\899'",
+        r"b'\400'",
+        r"b'\899'",
+        r"b'\u0100'",
+        r"b'\U00000041'",
+        r"b'\U0001F62C'",
+        r"'\ud83d\ude00'",
+        r"'\U0000D800'",
+        r"'\U00110000'",
+    ],
+)
+def test_escape_out_of_range(monkeypatch, runner_class, literal):
+    # Each runner needs its own class of tree, and the parser is shared.
+    monkeypatch.setattr(celparser.CELParser, "CEL_PARSER", None)
+    env = celpy.Environment(runner_class=runner_class)
+    ast = env.compile(literal)
+    # The compiled runner reads a literal before it evaluates.
+    with pytest.raises(CELEvalError):
+        env.program(ast).evaluate({})
 
 
 def test_fieldinits(monkeypatch):
