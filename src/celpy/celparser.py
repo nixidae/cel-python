@@ -114,7 +114,7 @@ class CELParser:
                 debug=True,
                 g_regex_flags=re.MULTILINE,
                 lexer_callbacks={
-                    "QUOTED_IDENT": self.unquote,
+                    "ESC_IDENTIFIER": self.unquote,
                     # Last. Lark tests the type of a token that has more than one callback
                     # against the last name here, and keywords give IDENT a second one.
                     "IDENT": self.ambiguous_literals,
@@ -164,7 +164,7 @@ class CELParser:
 
 def selector_text(token: object) -> str:
     """The source text of the name of a field."""
-    if isinstance(token, Token) and token.type == "QUOTED_IDENT":
+    if isinstance(token, Token) and token.type == "ESC_IDENTIFIER":
         return f"`{token}`"
     return str(token)
 
