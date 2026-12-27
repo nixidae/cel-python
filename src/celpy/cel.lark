@@ -70,10 +70,14 @@ multiplication_mod : multiplication "%"
 // Option 1: zero or more token nodes; requires some care to handle sequence of operations.
 //unary          : [unary_not | unary_neg]* member
 
-// Option 2: separate expressions; doesn't maintain type safetly, allows ~!~!~!~!~x syntax which isn't really ideal.
+// Option 2: separate expressions. A run of operators has one kind: "!-x" and "-!x" are syntax errors.
 unary          : member
-               | unary_not unary
-               | unary_neg unary
+               | unary_not not_run
+               | unary_neg neg_run
+not_run        : member -> unary
+               | unary_not not_run -> unary
+neg_run        : member -> unary
+               | unary_neg neg_run -> unary
 
 unary_not      : "!"
 unary_neg      : "-"
