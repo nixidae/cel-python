@@ -333,18 +333,12 @@ class DumpAST(lark.visitors.Visitor_Recursive):
             self.stack.append(f"({left})")
 
     def list_lit(self, tree: lark.Tree) -> None:
-        if self.stack:
-            left = self.stack.pop()
-            self.stack.append(f"[{left}]")
-        else:
-            self.stack.append("")
+        exprlist = self.stack.pop() if tree.children else ""
+        self.stack.append(f"[{exprlist}]")
 
     def map_lit(self, tree: lark.Tree) -> None:
-        if self.stack:
-            left = self.stack.pop()
-            self.stack.append(f"{{{left}}}")
-        else:
-            self.stack.append("{}")
+        mapinits = self.stack.pop() if tree.children else ""
+        self.stack.append(f"{{{mapinits}}}")
 
     def exprlist(self, tree: lark.Tree) -> None:
         items = ", ".join(
