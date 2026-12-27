@@ -43,7 +43,6 @@ Scenario: index/zero_based
     When CEL expression '[7, 8, 9][0]' is evaluated
     Then value is celpy.celtypes.IntType(source=7)
 
-@wip
 Scenario: index/zero_based_double
 
     When CEL expression '[7, 8, 9][dyn(0.0)]' is evaluated

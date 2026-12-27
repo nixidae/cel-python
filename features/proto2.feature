@@ -476,7 +476,6 @@ Scenario: has/optional_message_set
     When CEL expression 'has(TestAllTypes{standalone_message: TestAllTypes.NestedMessage{}}.standalone_message)' is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: has/optional_enum_unset
 
     Given container is 'cel.expr.conformance.proto2'

@@ -26,6 +26,8 @@ The following modules are described here:
 
 -   evaluation_
 
+-   ext_
+
 ``celpy``
 =========
 
@@ -61,3 +63,13 @@ The following modules are described here:
 
 ..  automodule:: celpy.evaluation
 
+``ext``
+==============
+
+..  automodule:: celpy.ext
+
+..  automodule:: celpy.ext.strings
+
+..  automodule:: celpy.ext.lists
+
+..  automodule:: celpy.ext.sets

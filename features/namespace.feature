@@ -89,7 +89,6 @@ Scenario: namespace_shadowing/comprehension_shadowing_parse_only
     When CEL expression '[0].exists(y, y == 0)' is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: namespace_shadowing/comprehension_shadowing_selector
 
     Given type_env parameter "y.z" is celpy.celtypes.IntType
@@ -97,7 +96,6 @@ Scenario: namespace_shadowing/comprehension_shadowing_selector
     When CEL expression "[{'z': 0}].exists(y, y.z == 0)" is evaluated
     Then value is celpy.celtypes.BoolType(source=True)
 
-@wip
 Scenario: namespace_shadowing/comprehension_shadowing_selector_parse_only
 
     Given disable_check parameter is True

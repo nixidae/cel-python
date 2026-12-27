@@ -406,6 +406,31 @@ def test_error_text(parser):
     ]
 
 
+@mark.parametrize("source", ["!-x", "!-(1)", "-!x", "!!-x", "--!x", "! -x"])
+def test_mixed_unary_operators(parser, source):
+    """
+    Unary = Member | "!" {"!"} Member | "-" {"-"} Member
+
+    https://github.com/cel-expr/cel-spec/blob/master/doc/langdef.md#syntax
+    """
+    with raises(CELParseError):
+        parser.parse(source)
+
+
+@mark.parametrize(
+    "source, expected",
+    [
+        ("!!x", "! ! x"),
+        ("---x", "- - - x"),
+        ("!-1", "! -1"),
+        ("!(-x)", "! (- x)"),
+        ("-(!x)", "- (! x)"),
+    ],
+)
+def test_unary_operators(parser, source, expected):
+    assert DumpAST.display(parser.parse(source)) == expected
+
+
 def test_dump_ast(parser):
     """
     GIVEN parsed AST; WHEN dump; THEN results reflect the source.
@@ -465,3 +490,21 @@ def test_tree_dump(parser):
         tree_dump(ast)
         == "- (3 *  4 +  5 -  1 /  2 %  3 ==  1) ? name[index] : f(1, 2) || false && true"
     )
+
+
+@mark.parametrize(
+    "source",
+    [
+        "a.?b",
+        "a.?b.c",
+        "a[?0]",
+        "[1, ?a, b]",
+        "{?a: b, c: d}",
+        "T{?a: b, c: d}",
+        "a.`b-c`.d",
+        "a.?`b-c`",
+        "T{?`a-b`: c, `d-e`: f}",
+    ],
+)
+def test_dump_optional(parser, source):
+    assert tree_dump(parser.parse(source)) == source
