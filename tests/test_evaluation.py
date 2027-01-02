@@ -195,7 +195,8 @@ def test_operator_in():
 def test_operator_index():
     """
     CEL lists are indexed from 0 and have no negative indexing, so a negative
-    index is out of bounds. Maps can have negative integer keys.
+    index is out of bounds. A bool is not an index. Maps can have negative
+    integer keys and bool keys.
     """
     container = celtypes.ListType(
         [
@@ -210,6 +211,9 @@ def test_operator_index():
         operator_index(container, celtypes.IntType(-1))
     with pytest.raises(IndexError):
         operator_index(container, celtypes.IntType(3))
+    for index in (celtypes.BoolType(False), celtypes.BoolType(True), False, True):
+        with pytest.raises(TypeError):
+            operator_index(container, index)
 
     mapping = celtypes.MapType(
         {
@@ -220,6 +224,8 @@ def test_operator_index():
     assert operator_index(mapping, celtypes.IntType(-1)) == celtypes.StringType(
         "minus one"
     )
+    flags = celtypes.MapType({celtypes.BoolType(True): celtypes.StringType("yes")})
+    assert operator_index(flags, celtypes.BoolType(True)) == celtypes.StringType("yes")
 
 
 @pytest.mark.skipif(
@@ -2739,6 +2745,27 @@ def test_negative_list_index_in_expression():
         program = env.program(env.compile(expression))
         with pytest.raises(CELEvalError):
             program.evaluate({})
+
+
+@pytest.mark.parametrize(
+    "runner_class", [celpy.InterpretedRunner, celpy.CompiledRunner]
+)
+@pytest.mark.parametrize(
+    "source",
+    [
+        "[1][false]",
+        "[1, 2][true]",
+        "[1, 2][dyn(true)]",
+        "[[1, 2]][0][1 == 1]",
+        "[1, 2].map(i, [5, 6][i == 2])",
+    ],
+)
+def test_bool_list_index(runner_class, source):
+    """A bool is not an index of a list, also if it is 0 or 1 in Python."""
+    env = celpy.Environment(runner_class=runner_class)
+    with pytest.raises(CELEvalError) as caught:
+        env.program(env.compile(source)).evaluate({})
+    assert "no such overload: list[bool]" in repr(caught.value)
 
 
 @pytest.mark.parametrize(

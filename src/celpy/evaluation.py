@@ -351,15 +351,21 @@ def operator_index(container: Result, index: Result) -> Result:
         [1, 2, 3][-1]   // error: index out of bounds
 
     Python's :py:func:`operator.getitem` counts a negative index from the end
-    of the list instead, so it has to be ruled out here. Maps are left alone:
-    a map can have negative integer keys.
+    of the list instead, so it has to be ruled out here. A bool is an integer
+    for Python, but not for CEL, so it is not an index::
+
+        [1, 2, 3][true]   // error: no such overload
+
+    Maps are left alone: a map can have negative integer keys and bool keys.
     """
     is_list = isinstance(container, Sequence) and not isinstance(
         container, (str, bytes, celpy.celtypes.StringType, celpy.celtypes.BytesType)
     )
+    if is_list and isinstance(index, (bool, celpy.celtypes.BoolType)):
+        raise TypeError("no such overload: list[bool]")
     is_int_index = isinstance(
         index, (int, celpy.celtypes.IntType, celpy.celtypes.UintType)
-    ) and not isinstance(index, bool)
+    )
     if is_list and is_int_index and cast(int, index) < 0:
         raise IndexError("index out of bounds")
     result_value: Result = operator.getitem(cast(Any, container), cast(Any, index))
