@@ -232,7 +232,7 @@ KNOWN = [
         outcomes("value", "syntax", r"\\|\r", "token recognition|unescape"),
     ),
     Known(
-        "a list accepts a bool as an index",
+        "a list accepts a bool as an index (#254)",
         "[1][false]",
         outcomes("value", "error", r"\[", "unsupported index type 'bool' in list"),
     ),
