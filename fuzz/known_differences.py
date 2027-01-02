@@ -241,6 +241,11 @@ KNOWN = [
         outcomes("value", "syntax", r"\\|\r", "token recognition|unescape"),
     ),
     Known(
+        "a list accepts a bool as an index",
+        "[1][false]",
+        outcomes("value", "error", r"\[", "unsupported index type 'bool' in list"),
+    ),
+    Known(
         "has() hides an error in its operand (#235)",
         "has({}.a.b)",
         outcomes("value", "error", r"\bhas\("),
