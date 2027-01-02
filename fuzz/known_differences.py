@@ -109,6 +109,12 @@ def error_as_value(text: str, ours: Answer, theirs: Answer) -> bool:
     return theirs.outcome == "error" and "Python CELEvalError" in json.dumps(ours.value)
 
 
+def list_or_map_key(text: str, ours: Answer, theirs: Answer) -> bool:
+    return theirs.outcome == "value" and bool(
+        re.search("unhashable type: '(List|Map)Type'", ours.message)
+    )
+
+
 def python_type(text: str, ours: Answer, theirs: Answer) -> bool:
     return theirs.outcome == "value" and '["Python ' in json.dumps(ours.value)
 
@@ -132,6 +138,11 @@ KNOWN = [
         "cel-go accepts a macro on an empty string or empty bytes",
         "''.map(x, x)",
         empty_text,
+    ),
+    Known(
+        "cel-go accepts a list or a map as a key",
+        "{[]: 0}",
+        list_or_map_key,
     ),
     Known(
         "cel-go accepts a key two times in a map (cel-go#1348)",
