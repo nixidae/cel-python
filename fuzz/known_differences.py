@@ -105,10 +105,6 @@ def empty_text(text: str, ours: Answer, theirs: Answer) -> bool:
     return theirs.outcome == "value" and bool(re.search(operand, ours.message))
 
 
-def error_as_value(text: str, ours: Answer, theirs: Answer) -> bool:
-    return theirs.outcome == "error" and "Python CELEvalError" in json.dumps(ours.value)
-
-
 def list_or_map_key(text: str, ours: Answer, theirs: Answer) -> bool:
     return theirs.outcome == "value" and bool(
         re.search("unhashable type: '(List|Map)Type'", ours.message)
@@ -199,11 +195,6 @@ KNOWN = [
         lambda text, ours, theirs: bool(
             ours.outcome == "value" and re.search(r"(?<![\w)\]}'\"`])\.\w+\(", text)
         ),
-    ),
-    Known(
-        "InterpretedRunner: an error is a value in a map (#230)",
-        "{'a': 1 / 0}",
-        error_as_value,
     ),
     Known(
         "a name with a leading dot in a macro finds the variable of the macro",
