@@ -99,6 +99,12 @@ def double_index(text: str, ours: Answer, theirs: Answer) -> bool:
     )
 
 
+def empty_text(text: str, ours: Answer, theirs: Answer) -> bool:
+    # The operand in the message: StringType(''), BytesType(b'') or '', but not StringType('a').
+    operand = r" on (StringType\(''\)|BytesType\(b''\)|b?'')"
+    return theirs.outcome == "value" and bool(re.search(operand, ours.message))
+
+
 def error_as_value(text: str, ours: Answer, theirs: Answer) -> bool:
     return theirs.outcome == "error" and "Python CELEvalError" in json.dumps(ours.value)
 
@@ -113,7 +119,7 @@ CONVERSION = r"\b(int|uint|double|string|bytes|bool|duration|timestamp)\b"
 KNOWN = [
     # cel-go does something that is not in the specification.
     Known(
-        "cel-go drops a pair of `!` or `-` without a look at the type",
+        "cel-go drops a pair of `!` or `-` without a look at the type (cel-spec#552)",
         "!!(0)",
         outcomes("error", "value", r"!\s*\(*\s*!|-\s*\(*\s*-"),
     ),
@@ -121,6 +127,11 @@ KNOWN = [
         "cel-go changes each line break in a string to a line feed (cel-spec#490)",
         "'''a\r\nb'''",
         carriage_return,
+    ),
+    Known(
+        "cel-go accepts a macro on an empty string or empty bytes",
+        "''.map(x, x)",
+        empty_text,
     ),
     Known(
         "cel-go accepts a key two times in a map (cel-go#1348)",
@@ -149,8 +160,8 @@ KNOWN = [
         exception("IndexError('pop from empty list", r"\[\s*\]|\{\s*\}"),
     ),
     Known(
-        "a macro with a wrong operand or wrong arguments (#194, #201, #234)",
-        "1.0.map(x, x)",
+        "a macro with wrong arguments (#194, #234)",
+        "[1].map(x)",
         exception("", MACRO),
     ),
     Known(
@@ -217,16 +228,6 @@ KNOWN = [
         "a wrong escape or a line break in a string literal is accepted",
         r"'\x'",
         outcomes("value", "syntax", r"\\|\r", "token recognition|unescape"),
-    ),
-    Known(
-        "a macro accepts a string as a list",
-        "'a'.all(x, true)",
-        outcomes("value", "error", MACRO, "expected iterable type"),
-    ),
-    Known(
-        "size(null) is 0 (#201)",
-        "size(null)",
-        outcomes("value", "error", "size", "no such overload: size"),
     ),
     Known(
         "has() hides an error in its operand (#235)",
